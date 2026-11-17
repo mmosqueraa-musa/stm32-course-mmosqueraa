@@ -98,9 +98,11 @@
  *    tiene su duty de 0 a 1000 (0 % a 100 %) en su CCRx.
  *    - 16 kHz esta muy por encima del corte del filtro (~435 Hz): el DAC sale con poco
  *      rizado y el LED RGB no parpadea a la vista.
- *    - Como el LED es de anodo comun, los canales del RGB tienen la polaridad
- *      invertida (CCxP = 1): un duty mayor da MAS brillo y duty 0 lo apaga.
- *    - El canal del DAC no se invierte: Vout ~= 3.3 V x duty / 1000
+ *    - Como el LED es de anodo comun, cada color enciende cuando su pin esta en BAJO.
+ *      Por eso pwm_SetDuty() INVIERTE el duty de los 3 colores antes de escribirlo:
+ *        CCRx = 1000 - duty
+ *      Asi, en todo el programa un duty mayor da MAS brillo y duty 0 lo apaga.
+ *    - El duty del DAC NO se invierte (CCR2 = duty): Vout ~= 3.3 V x duty / 1000
  *      (resolucion de 3.3 mV por paso del duty).
  *
  * 3. Encoder (Timer_D, TIM5): en modo encoder 3 el contador ya no avanza con el reloj
@@ -516,11 +518,13 @@ static void tim4_Config(void)
 	TIM4->ARR = TIM4_ARR;						/* Periodo de 62.5 us -> 16 kHz */
 	TIM4->CNT = 0U;
 
-	/* Duty inicial en 0: todo apagado hasta que main() fije los valores */
-	TIM4->CCR1 = 0U;
+	/* Todo apagado hasta que main() fije los valores:
+	 * - LED de anodo comun: CCR = PWM_DUTY_MAX deja el pin siempre en ALTO -> apagado
+	 * - DAC: CCR = 0 deja el pin siempre en BAJO -> 0 V */
+	TIM4->CCR1 = PWM_DUTY_MAX;
 	TIM4->CCR2 = 0U;
-	TIM4->CCR3 = 0U;
-	TIM4->CCR4 = 0U;
+	TIM4->CCR3 = PWM_DUTY_MAX;
+	TIM4->CCR4 = PWM_DUTY_MAX;
 
 	TIM4->CR1 |= TIM_CR1_ARPE;					/* ARR con precarga */
 
@@ -536,14 +540,9 @@ static void tim4_Config(void)
 	TIM4->CCMR2 |=  (TIM_CCMR2_OC3M_2 | TIM_CCMR2_OC3M_1 | TIM_CCMR2_OC3PE |
 					 TIM_CCMR2_OC4M_2 | TIM_CCMR2_OC4M_1 | TIM_CCMR2_OC4PE);
 
-	/* CCER: polaridad de cada salida.
-	 * LED RGB de ANODO COMUN (CH1 rojo, CH3 azul, CH4 verde): cada color se enciende
-	 * cuando su pin esta en BAJO (corriente de 3.3 V -> LED -> pin). Por eso se invierte
-	 * la salida (CCxP = 1, activa en bajo): mientras CNT < CCRx el pin queda en 0 y el
-	 * LED encendido. Asi un duty mayor sigue siendo MAS brillo, y duty 0 = apagado.
-	 * Salida al opamp (CH2): sin invertir (CC2P = 0), el filtro necesita el duty real. */
-	TIM4->CCER &= ~TIM_CCER_CC2P;
-	TIM4->CCER |=  (TIM_CCER_CC1P | TIM_CCER_CC3P | TIM_CCER_CC4P);
+	/* CCER: polaridad normal en los 4 canales (CCxP = 0): pin en ALTO mientras CNT < CCRx.
+	 * La inversion que necesita el LED de anodo comun se hace en pwm_SetDuty(). */
+	TIM4->CCER &= ~(TIM_CCER_CC1P | TIM_CCER_CC2P | TIM_CCER_CC3P | TIM_CCER_CC4P);
 
 	/* CCER: salida de los 4 canales al pin (CCxE = 1) */
 	TIM4->CCER |=  (TIM_CCER_CC1E | TIM_CCER_CC2E | TIM_CCER_CC3E | TIM_CCER_CC4E);
@@ -671,31 +670,44 @@ static void led_Toggle(void)
 /* Cambia el duty de un canal de TIM4.
  * channel: PWM_CH_RED, PWM_CH_OPAMP, PWM_CH_BLUE o PWM_CH_GREEN (1 a 4)
  * duty:    0 (0 %) a PWM_DUTY_MAX (100 %). Con OCxPE = 1 el valor nuevo
- *          entra al terminar el periodo en curso (no corta pulsos). */
+ *          entra al terminar el periodo en curso (no corta pulsos).
+ *
+ * LED RGB de ANODO COMUN: el color enciende con el pin en BAJO, y en PWM mode 1 el pin
+ * esta en BAJO cuando CNT >= CCRx. Por eso, para los 3 colores, se escribe el duty
+ * INVERTIDO: CCRx = PWM_DUTY_MAX - duty.
+ *   duty 0    -> CCR = 1000 -> pin siempre en ALTO -> color apagado
+ *   duty 250  -> CCR = 750  -> pin en BAJO el 25 % -> brillo al 25 %
+ *   duty 1000 -> CCR = 0    -> pin siempre en BAJO -> brillo maximo
+ * El DAC (CH2) NO se invierte: el filtro necesita el duty real (CCR2 = duty). */
 static void pwm_SetDuty(uint8_t channel, uint16_t duty)
 {
+	uint16_t inverted_duty = 0U;
+
 	/* Saturacion: un duty mayor al maximo se deja en 100 % */
 	if (duty > PWM_DUTY_MAX)
 	{
 		duty = PWM_DUTY_MAX;
 	}
 
+	/* Duty invertido para el LED de anodo comun */
+	inverted_duty = (uint16_t)(PWM_DUTY_MAX - duty);
+
 	switch (channel)
 	{
 		case PWM_CH_RED:
-			TIM4->CCR1 = duty;
+			TIM4->CCR1 = inverted_duty;
 			break;
 
 		case PWM_CH_OPAMP:
-			TIM4->CCR2 = duty;
+			TIM4->CCR2 = duty;			/* DAC: sin invertir */
 			break;
 
 		case PWM_CH_BLUE:
-			TIM4->CCR3 = duty;
+			TIM4->CCR3 = inverted_duty;
 			break;
 
 		case PWM_CH_GREEN:
-			TIM4->CCR4 = duty;
+			TIM4->CCR4 = inverted_duty;
 			break;
 
 		default:
