@@ -3,70 +3,26 @@
  * @file    main.c
  * @author  Maria de los Angeles Mosquera Aristizabal
  * @brief   Tarea #2 - Taller V (2026-2): Timers en modo simple, captura, PWM y encoder.
- *          Codigo bare-metal con CMSIS para el STM32F411RE (sin HAL).
  ******************************************************************************
  *
- * ======================= DESCRIPCION GENERAL ======================= *
+ * DESCRIPCION DEL CODIGO *
  *
- * El equipo usa 5 timers del microcontrolador, cada uno en un modo distinto:
- *   - Un LED de estado parpadea siempre para mostrar que el MCU esta funcionando.
- *   - Un encoder rotativo ajusta el "duty" de 4 senales PWM: los 3 colores de un
- *     LED RGB y un DAC simple (PWM -> filtro pasa-bajos -> buffer) de 0 a 3.3 V.
- *   - El boton (SW1) del encoder elige que senal controla el encoder (5 modos).
- *   - Un canal de captura mide la frecuencia de una senal externa.
- *
- *
- * ======================= HARDWARE UTILIZADO ======================= *
- *
- *  - Tarjeta NUCLEO-F411RE (STM32F411RE, ARM Cortex-M4).
- *    Reloj: HSI interno de 16 MHz, sin PLL. Todos los timers reciben 16 MHz.
- *  - Boton de reset: boton negro RESET (B2) de la NUCLEO, conectado a NRST.
- *    Disponible en todo momento.
- *  - LED de estado: LED de la tarjeta conectado a PH1.
- *  - LED RGB de ANODO COMUN: el anodo va a 3.3 V y cada catodo va a su pin PWM
- *    a traves de una resistencia propia que limita la corriente de cada color:
- *      R_rojo = R_verde = R_azul = 1 kohm.
- *    Corriente maxima por color: I = (3.3 V - Vf) / 1 kohm, unos pocos mA, muy por
- *    debajo del limite de un pin del MCU (25 mA).
- *    Un color se enciende cuando su pin esta en BAJO.
- *  - Modulo encoder de rotacion KY-040, alimentado a 3.3 V (+ a 3.3 V, GND a GND).
- *    Senales: CLK y DT (cuadratura, 20 pasos por vuelta: cada paso es un ciclo
- *    completo = 4 flancos) y SW (boton, activo en bajo: une el pin con GND).
- *    El modulo trae resistencias pull-up de 10 kohm en CLK y DT; el SW no siempre
- *    la trae, por eso PB0 usa la pull-up interna del MCU.
- *  - DAC simple (cuarta senal PWM), en cascada:
- *      1. Filtro pasa-bajos RC de segundo orden (dos etapas en cascada):
- *
- *           PB7 --[2.2k]--+--[22k]--+--> entrada (+) del opamp
- *                         |         |
- *                     [100 nF]   [10 nF]
- *                     (104)      (103)
- *                         |         |
- *                        GND       GND
- *
- *         Cada etapa tiene el mismo RC: 2.2 kohm x 100 nF = 22 kohm x 10 nF = 220 us
- *         -> fc por etapa = 1 / (2 x pi x R x C) ~= 723 Hz.
- *         La segunda etapa tiene R 10 veces mayor y C 10 veces menor para cargar poco
- *         a la primera. El conjunto corta en ~435 Hz (cerca de los 500 Hz pedidos) y
- *         cae 40 dB/decada: a 16 kHz el rizado del PWM queda en unos pocos mV.
- *      2. Amplificador operacional MCP6004 (Microchip, 4 opamps en un chip, entrada y
- *         salida rail-to-rail), alimentado a 3.3 V (la misma del MCU), con un capacitor
- *         de desacople de 100 nF entre VDD y GND. Se usa uno de sus 4 opamps
- *         como seguidor de voltaje (buffer, G = 1): salida unida a la entrada (-) y el
- *         filtro a la entrada (+). Aisla el filtro de la carga. Por ser rail-to-rail,
- *         su salida llega a ~25 mV de cada riel: con 3.3 V de alimentacion el DAC
- *         cubre practicamente todo el rango, de ~0 V a ~3.27 V.
- *      3. Resistencia de salida de 3.9 kohm despues del buffer: protege la salida del
- *         opamp (limita la corriente si el punto de medicion se pone en corto).
- *         Con un multimetro u osciloscopio (alta impedancia) casi no cae voltaje en ella.
- *      4. Punto de medicion (multimetro u osciloscopio) despues de la resistencia.
- *  - Captura: senal externa de 0 a 3.3 V conectada a PB10 (GND comun con la NUCLEO).
+ * Codigo bare-metal con CMSIS (sin HAL) para la NUCLEO-F411RE, reloj HSI de 16 MHz.
+ *   1. main() configura los pines y los 5 timers (A a E) y fija el arranque:
+ *      modo ROJO, los 3 colores del LED RGB al 25 % y el DAC al 50 %.
+ *   2. Las interrupciones (TIM11, EXTI0, TIM10 y TIM2) solo bajan su bandera de
+ *      hardware y levantan una bandera volatile para avisar a main().
+ *   3. En el while(1), una maquina de estados (FSM) revisa el encoder y esas banderas,
+ *      las convierte en UN evento y ejecuta la tarea que toca: cambiar el duty,
+ *      cambiar de modo, parpadear el LED de estado o calcular la frecuencia.
+ *   4. Los drivers (pwm_SetDuty, duty_ApplySteps, mode_SelectNext...) escriben los
+ *      registros. El LED RGB es de anodo comun: su duty se escribe invertido.
  *
  *
- * ======================= MAPA DE PINES ======================= *
+ * MAPA DE PINES *
  *
  *   Pin    Modo / AF            Periferico     Funcion
- *   -----  -------------------  -------------  ------------------------------------
+ *   
  *   PH1    Salida push-pull     GPIO (TIM11)   LED de estado (blinky)
  *   PB6    AF2                  TIM4_CH1       PWM -> LED rojo
  *   PB7    AF2                  TIM4_CH2       PWM -> DAC (filtro RC + buffer)
@@ -78,10 +34,10 @@
  *   PB10   AF1                  TIM2_CH3       Entrada del captador de frecuencia
  *
  *
- * ======================= TIMERS ======================= *
+ *  TIMERS *
  *
  *   Rol       Timer  Bits  Modo                 Configuracion
- *   --------  -----  ----  -------------------  ------------------------------------------
+ *   
  *   Timer_A   TIM11  16    Base de tiempo + IRQ PSC 16000-1 (1 ms), ARR 250-1 -> 250 ms
  *   Timer_B   TIM4   16    PWM mode 1, 4 canales PSC 0 (62.5 ns), ARR 1000-1 -> 16 kHz
  *   Timer_C   TIM2   32    Captura (CH3) + IRQ  PSC 16-1 (1 us), ARR 0xFFFFFFFF
@@ -89,162 +45,113 @@
  *   Timer_E   TIM10  16    One-pulse + IRQ      PSC 16000-1 (1 ms), ARR 50-1 -> 50 ms
  *
  *
- * ======================= FUNCIONAMIENTO ======================= *
+ *  FUNCIONAMIENTO *
  *
- * 1. Blinky (Timer_A, TIM11): interrumpe cada 250 ms; el LED de PH1 cambia de estado
- *    en cada interrupcion (parpadeo de 2 Hz), sin importar lo que haga el resto.
- *
- * 2. PWM (Timer_B, TIM4): los 4 canales comparten la frecuencia (16 kHz) y cada uno
- *    tiene su duty de 0 a 1000 (0 % a 100 %) en su CCRx.
- *    - 16 kHz esta muy por encima del corte del filtro (~435 Hz): el DAC sale con poco
- *      rizado y el LED RGB no parpadea a la vista.
- *    - Como el LED es de anodo comun, cada color enciende cuando su pin esta en BAJO.
- *      Por eso pwm_SetDuty() INVIERTE el duty de los 3 colores antes de escribirlo:
- *        CCRx = 1000 - duty
- *      Asi, en todo el programa un duty mayor da MAS brillo y duty 0 lo apaga.
- *    - El duty del DAC NO se invierte (CCR2 = duty): Vout ~= 3.3 V x duty / 1000
- *      (resolucion de 3.3 mV por paso del duty).
- *
- * 3. Encoder (Timer_D, TIM5): en modo encoder 3 el contador ya no avanza con el reloj
- *    sino con los flancos de CLK y DT (modo esclavo). Cada paso fisico de la perilla
- *    suma 4 cuentas (CW) o resta 4 (CCW). El CNT se lee con signo (int32_t), se
- *    convierte en pasos (cuentas / 4) y se vuelve a 0. Cada paso cambia el duty un 5 %.
- *
- * 4. SW1 con debounce (EXTI0 + Timer_E, TIM10):
- *    - Primer flanco de bajada en PB0 -> la ISR de EXTI0 apaga la linea EXTI0 (los
- *      rebotes ya no interrumpen) y arranca TIM10 en un solo disparo de 50 ms.
- *    - A los 50 ms la ISR de TIM10 lee PB0: si sigue en 0 el toque es real y se avisa
- *      a la FSM; si ya esta en 1 era ruido y se descarta. Luego reactiva la linea EXTI0.
- *    - Resultado: exactamente un cambio de modo por cada toque, aunque el boton rebote.
- *
- * 5. Modos (los selecciona SW1, en orden circular):
- *      COLOR_ROJO -> COLOR_VERDE -> COLOR_AZUL -> COLOR_ALL -> OTHERS -> COLOR_ROJO
- *    (en el codigo: MODE_RED, MODE_GREEN, MODE_BLUE, MODE_ALL y MODE_OTHERS)
- *    - COLOR_ROJO / VERDE / AZUL: el encoder cambia solo el duty de ese color;
- *      los demas no cambian.
- *    - COLOR_ALL: el encoder cambia el duty de los tres colores a la vez.
- *    - OTHERS: el encoder cambia el duty del DAC -> voltaje de 0 V a 3.3 V.
- *    Al arrancar: modo COLOR_ROJO, los tres colores al 50 % y el DAC al 50 % (~1.65 V).
- *    Todos los duty se saturan entre 0 y 1000.
- *
- * 6. Captador (Timer_C, TIM2): CNT cuenta microsegundos sin parar. En cada flanco de
- *    subida de PB10 el hardware copia CNT en CCR3 y la ISR calcula:
- *      periodo [us]    = captura actual - captura anterior
- *      frecuencia [Hz] = 1 / (periodo x 10^-6) = 1 000 000 / periodo
- *    El resultado queda en frequency_hz (se observa en el depurador). La resolucion es
- *    de 1 us: por ejemplo, el PWM de 16 kHz (62.5 us) se lee como 62 o 63 us.
- *
- * 7. Organizacion del codigo: Maquina de Estados Finitos (FSM), patron switch-case.
- *    Las ISR solo levantan banderas volatile; fsm_GetNextEvent() las convierte en UN
- *    evento (prioridad: encoder > SW1 > blinky > captura) y el while(1) nunca se
- *    bloquea. STATE_IDLE es el unico estado que lee eventos; cada evento lleva a un
- *    estado que hace UNA tarea y vuelve a IDLE.
- *
- *     Estado actual             Evento              Estado siguiente          Accion [ENTER]
- *     ------------------------  ------------------  ------------------------  ----------------------
- *     STATE_IDLE                EV_ENCODER_CHANGED  STATE_UPDATE_DUTY         -
- *     STATE_IDLE                EV_SW_PRESSED       STATE_CHANGE_MODE         -
- *     STATE_IDLE                EV_BLINK_TICK       STATE_BLINK               -
- *     STATE_IDLE                EV_CAPTURE_READY    STATE_MEASURE_FREQUENCY   -
- *     STATE_UPDATE_DUTY         (incondicional)     STATE_IDLE                duty_ApplySteps()
- *     STATE_CHANGE_MODE         (incondicional)     STATE_IDLE                mode_SelectNext()
- *     STATE_BLINK               (incondicional)     STATE_IDLE                led_Toggle()
- *     STATE_MEASURE_FREQUENCY   (incondicional)     STATE_IDLE                frequency_Compute()
- *     STATE_ERROR               (cualquiera)        STATE_IDLE                recuperacion
+ * - Blinky (TIM11): interrupcion cada 250 ms; el LED de PH1 parpadea a 2 Hz.
+ * - PWM (TIM4, 16 kHz, duty de 0 a 1000): el LED es de anodo comun, por eso
+ *   pwm_SetDuty() escribe el duty invertido en los colores (CCRx = 1000 - duty).
+ *   El DAC no se invierte: Vout ~= 3.3 V x duty / 1000.
+ * - Encoder (TIM5, modo esclavo encoder 3): 4 cuentas por paso; girar CW sube y
+ *   CCW baja el duty un 5 % por paso.
+ * - SW1 (EXTI0 + TIM10): el primer flanco apaga el EXTI y arranca TIM10 (50 ms);
+ *   si despues PB0 sigue en 0, el toque es valido. Un cambio de modo por toque.
+ * - Modos (SW1, en orden): COLOR_ROJO -> COLOR_VERDE -> COLOR_AZUL -> COLOR_ALL ->
+ *   OTHERS (DAC) -> COLOR_ROJO. Al reset: COLOR_ROJO, colores al 25 % y DAC al 50 %.
+ * - Captador (TIM2, 1 us por tick): periodo = diferencia entre dos capturas de CCR3;
+ *   frecuencia = 1 000 000 / periodo (queda en frequency_hz).
+ * - FSM: las ISR solo levantan banderas; STATE_IDLE las convierte en UN evento
+ *   (prioridad: encoder > SW1 > blinky > captura), pasa al estado que lo atiende
+ *   (UPDATE_DUTY, CHANGE_MODE, BLINK o MEASURE_FREQUENCY) y vuelve a IDLE.
  *
  ******************************************************************************
  */
 
-#include <stdint.h>
-#include "stm32f411xe.h"
 
-/* ---------- Blinky (TIM11) ---------- */
-/* 16 MHz / 16000 = 1 kHz -> 1 tick = 1 ms */
-#define TIM11_PSC_1MS		(16000U - 1U)
-/* 250 ticks de 1 ms = 250 ms entre cada UpdateEvent */
-#define BLINKY_ARR			(250U - 1U)
+/* INCLUDES */
 
-/* ---------- PWM (TIM4) ---------- */
-/* Sin division: 16 MHz / 1 = 16 MHz -> 1 tick = 62.5 ns */
-#define TIM4_PSC			(0U)
-/* 1000 ticks de 62.5 ns = 62.5 us -> 16 kHz.
+#include <stdint.h>			/* Tipos de tamano fijo: uint8_t, uint16_t, uint32_t, int32_t */
+#include "stm32f411xe.h"	/* CMSIS del F411: nombres de perifericos (TIM4, GPIOB...), mascaras y NVIC */
+
+
+/* CONSTANTES */
+
+/* ---------- Blinky (Timer_A = TIM11) ---------- */
+#define TIM11_PSC_1MS		(16000U - 1U)	/* PSC: 16 MHz / (15999 + 1) = 1 kHz -> 1 tick = 1 ms */
+#define BLINKY_ARR			(250U - 1U)		/* ARR: cuenta de 0 a 249 = 250 ticks = 250 ms por UpdateEvent */
+
+/* ---------- PWM (Timer_B = TIM4) ---------- */
+#define TIM4_PSC			(0U)			/* PSC = 0: sin division, 16 MHz -> 1 tick = 62.5 ns */
+/* ARR: 1000 ticks de 62.5 ns = 62.5 us de periodo -> 16 kHz.
  * 16 kHz esta muy por encima del corte del filtro (~435 Hz, 2do orden): el filtro deja
  * un voltaje DC con poco rizado en el DAC y el ojo no ve parpadeo en el LED RGB.
  * Con 1000 pasos, cada paso del duty vale 3.3 V / 1000 = 3.3 mV en el DAC. */
 #define TIM4_ARR			(1000U - 1U)
-/* Duty maximo: CCR = ARR + 1 deja la salida siempre en alto (100 %) */
-#define PWM_DUTY_MAX		(TIM4_ARR + 1U)
+#define PWM_DUTY_MAX		(TIM4_ARR + 1U)	/* Duty maximo = 1000: con CCR = ARR + 1 la salida queda siempre en ALTO */
 
-/* Canal de TIM4 que usa cada salida */
-#define PWM_CH_RED			(1U)
-#define PWM_CH_OPAMP		(2U)
-#define PWM_CH_BLUE			(3U)
-#define PWM_CH_GREEN		(4U)
+/* Numero de canal de TIM4 que usa cada salida (lo recibe pwm_SetDuty) */
+#define PWM_CH_RED			(1U)			/* CH1 -> PB6 -> LED rojo */
+#define PWM_CH_OPAMP		(2U)			/* CH2 -> PB7 -> DAC (filtro RC + opamp buffer) */
+#define PWM_CH_BLUE			(3U)			/* CH3 -> PB8 -> LED azul */
+#define PWM_CH_GREEN		(4U)			/* CH4 -> PB9 -> LED verde */
 
 /* ---------- DAC simple (CH2 -> filtro RC + opamp buffer) ---------- */
-/* Vout ~= 3.3 V x duty / 1000. Con signo para comparar con los limites al restar */
-#define DAC_DUTY_INIT		(500)	/* 50 % -> ~1.65 V al arrancar */
-#define DAC_DUTY_STEP		(50)	/* 5 % por paso del encoder -> ~0.165 V */
+/* Vout ~= 3.3 V x duty / 1000. Sin 'U' (con signo) para poder comparar al restar */
+#define DAC_DUTY_INIT		(500)			/* Duty del DAC al arrancar: 50 % -> ~1.65 V */
+#define DAC_DUTY_STEP		(50)			/* Cambio del DAC por cada paso del encoder: 5 % -> ~0.165 V */
 
 /* ---------- Limites del duty (LED RGB y DAC) ---------- */
-/* Con signo (int32_t) para poder comparar resultados negativos al bajar el duty */
-#define DUTY_MIN		(0)
-#define DUTY_MAX		((int32_t)PWM_DUTY_MAX)
+/* Con signo (int32_t) porque al bajar el duty el resultado puede quedar negativo */
+#define DUTY_MIN			(0)						/* 0 % */
+#define DUTY_MAX			((int32_t)PWM_DUTY_MAX)	/* 100 % (1000), convertido a con signo */
 
 /* ---------- LED RGB (lo controla el encoder) ---------- */
-#define LED_DUTY_INIT		(500)	/* Brillo inicial de cada color: 50 % */
-#define LED_DUTY_STEP		(50)	/* Lo que sube o baja el duty por cada paso del encoder: 5 % */
+#define LED_DUTY_INIT		(250)			/* Brillo inicial de cada color al hacer reset: 25 % */
+#define LED_DUTY_STEP		(50)			/* Cambio de brillo por cada paso del encoder: 5 % */
 
-/* ---------- Encoder (TIM5) ---------- */
-/* TIM5 es de 32 bits: con el maximo no se desborda en uso normal */
-#define ENCODER_ARR			(0xFFFFFFFFU)
-/* El modo encoder 3 cuenta 4 flancos por cada paso fisico.
- * Sin 'U' a proposito: se compara con numeros negativos */
+/* ---------- Encoder (Timer_D = TIM5) ---------- */
+#define ENCODER_ARR			(0xFFFFFFFFU)	/* ARR maximo de 32 bits: el contador no se desborda en uso normal */
+/* El modo encoder 3 cuenta 4 flancos por cada paso fisico de la perilla.
+ * Sin 'U' a proposito: se compara con numeros negativos (giro hacia atras) */
 #define COUNTS_PER_STEP		(4)
 
-/* ---------- Debounce del SW (TIM10) ---------- */
-/* 16 MHz / 16000 = 1 kHz -> 1 tick = 1 ms */
-#define TIM10_PSC_1MS		(16000U - 1U)
-/* Tiempo de espera del debounce: 50 ticks de 1 ms = 50 ms.
- * Un rebote mecanico dura pocos ms; 50 ms lo cubre y sigue sintiendose inmediato. */
+/* ---------- Debounce del SW (Timer_E = TIM10) ---------- */
+#define TIM10_PSC_1MS		(16000U - 1U)	/* PSC: 16 MHz / 16000 = 1 kHz -> 1 tick = 1 ms */
+/* ARR: 50 ticks de 1 ms = 50 ms de espera. Un rebote mecanico dura pocos ms;
+ * 50 ms lo cubre y el boton sigue sintiendose inmediato. */
 #define DEBOUNCE_ARR		(50U - 1U)
 
-/* ---------- Captador de frecuencia (TIM2, 32 bits) ---------- */
-/* 16 MHz / 16 = 1 MHz -> 1 tick = 1 us: el periodo sale directamente en microsegundos */
-#define TIM2_PSC_1US		(16U - 1U)
-/* ARR al maximo de 32 bits: CNT corre libre de 0 a 0xFFFFFFFF (unos 71 minutos) */
-#define CAPTURE_ARR			(0xFFFFFFFFU)
-/* frecuencia = 1 / (periodo x 10^-6) = 1 000 000 / periodo, con el periodo en us */
-#define US_PER_SECOND		(1000000U)
+/* ---------- Captador de frecuencia (Timer_C = TIM2, 32 bits) ---------- */
+#define TIM2_PSC_1US		(16U - 1U)		/* PSC: 16 MHz / 16 = 1 MHz -> 1 tick = 1 us (periodo en microsegundos) */
+#define CAPTURE_ARR			(0xFFFFFFFFU)	/* ARR maximo de 32 bits: CNT corre libre (~71 minutos por vuelta) */
+#define US_PER_SECOND		(1000000U)		/* frecuencia = 1 / (periodo x 10^-6) = 1 000 000 / periodo */
 
-/* Flag que levanta la ISR de TIM11 y que atiende main() */
-volatile uint8_t blinky_flag = 0U;
 
-/* Flag que levanta la ISR de TIM10 cuando confirma un toque real del SW (ya sin rebote) */
-volatile uint8_t sw_flag = 0U;
+/* VARIABLES GLOBALES */
 
-/* Captador: la ISR de TIM2 deja el ultimo periodo medido (en us) y levanta la bandera */
-volatile uint32_t capture_period_us = 0U;
-volatile uint8_t  capture_flag      = 0U;
+volatile uint8_t blinky_flag = 0U;			/* La pone en 1 la ISR de TIM11 cada 250 ms; la baja la FSM */
 
-/* Ultima frecuencia calculada (en Hz). Verla en el depurador (Watch) */
-uint32_t frequency_hz = 0U;
+volatile uint8_t sw_flag = 0U;				/* La pone en 1 la ISR de TIM10 cuando confirma un toque real del SW */
+
+volatile uint32_t capture_period_us = 0U;	/* Ultimo periodo medido por el captador, en us (lo escribe la ISR de TIM2) */
+volatile uint8_t  capture_flag      = 0U;	/* La pone en 1 la ISR de TIM2 cuando hay un periodo nuevo */
+
+uint32_t frequency_hz = 0U;					/* Ultima frecuencia calculada, en Hz (verla en el depurador, Watch) */
 
 /* ---------- FSM ---------- */
 
-/* Estados de la FSM (el QUE) */
+/* Estados de la FSM (el QUE): lo que el programa esta haciendo en cada momento */
 typedef enum
 {
 	STATE_IDLE,					/* Reposo: espera un evento sin hacer nada mas (no bloquea) */
 	STATE_UPDATE_DUTY,			/* Atiende el giro del encoder: cambia el duty segun el modo */
-	STATE_CHANGE_MODE,			/* Atiende el SW: pasa al siguiente color */
+	STATE_CHANGE_MODE,			/* Atiende el SW: pasa al siguiente modo */
 	STATE_BLINK,				/* Atiende el tick de TIM11: cambia el LED de estado */
 	STATE_MEASURE_FREQUENCY,	/* Atiende una captura nueva: calcula la frecuencia */
 	STATE_ERROR,				/* Estado invalido: se recupera hacia STATE_IDLE */
 	NUM_STATES					/* Centinela: cantidad de estados, sirve para validar el rango */
 } State_t;
 
-/* Eventos de la FSM (lo que hace cambiar de estado) */
+/* Eventos de la FSM: lo que hace cambiar de estado */
 typedef enum
 {
 	EV_NONE,					/* No ha ocurrido nada */
@@ -254,289 +161,282 @@ typedef enum
 	EV_CAPTURE_READY			/* El captador midio un periodo nuevo */
 } Event_t;
 
-/* Lo que controla el encoder (lo cambia el SW) */
+/* Modos: lo que controla el encoder (los cambia el SW en este orden) */
 typedef enum
 {
-	MODE_RED,					/* Solo el rojo */
-	MODE_GREEN,					/* Solo el verde */
-	MODE_BLUE,					/* Solo el azul */
-	MODE_ALL,					/* Los tres colores a la vez */
-	MODE_OTHERS					/* El DAC: duty del CH2 -> voltaje de 0 a 3.3 V */
+	MODE_RED,					/* 1. COLOR_ROJO:  solo el rojo */
+	MODE_GREEN,					/* 2. COLOR_VERDE: solo el verde */
+	MODE_BLUE,					/* 3. COLOR_AZUL:  solo el azul */
+	MODE_ALL,					/* 4. COLOR_ALL:   los tres colores a la vez */
+	MODE_OTHERS					/* 5. OTHERS:      el DAC (duty del CH2 -> voltaje de 0 a 3.3 V) */
 } Mode_t;
 
-State_t current_state = STATE_IDLE;		/* Estado actual, siempre inicia en reposo */
-uint8_t state_entry_flag = 1U;			/* 1 al llegar a un estado: su [ENTER] corre una sola vez */
-Mode_t current_mode = MODE_RED;			/* Lo que controla el encoder */
+State_t current_state = STATE_IDLE;		/* Estado actual de la FSM: siempre inicia en reposo */
+uint8_t state_entry_flag = 1U;			/* Vale 1 al llegar a un estado: su accion [ENTER] corre una sola vez */
+Mode_t current_mode = MODE_RED;			/* Modo actual: al arrancar el encoder controla el rojo */
 
-/* Duty de cada color (con signo para comparar con los limites al restar) */
-int32_t duty_red   = LED_DUTY_INIT;
-int32_t duty_green = LED_DUTY_INIT;
-int32_t duty_blue  = LED_DUTY_INIT;
+/* Duty de cada color, de 0 a 1000 (con signo para comparar con los limites al restar) */
+int32_t duty_red   = LED_DUTY_INIT;		/* Rojo: arranca al 25 % */
+int32_t duty_green = LED_DUTY_INIT;		/* Verde: arranca al 25 % */
+int32_t duty_blue  = LED_DUTY_INIT;		/* Azul: arranca al 25 % */
 
-/* Duty del DAC (CH2): define el voltaje a la salida del filtro + buffer */
-int32_t duty_dac   = DAC_DUTY_INIT;
+int32_t duty_dac   = DAC_DUTY_INIT;		/* Duty del DAC (CH2): define el voltaje de salida. Arranca al 50 % */
 
 
-/* Prototipos de funciones privadas */
+/* PROTOTIPOS DE FUNCIONES */
 
 /* Inicializacion del hardware */
-static void gpio_Config(void);
-static void tim11_Config(void);
-static void tim4_Config(void);
-static void tim5_EncoderConfig(void);
-static void exti0_Config(void);
-static void tim2_CaptureConfig(void);
-static void tim10_DebounceConfig(void);
+static void gpio_Config(void);				/* Configura todos los pines */
+static void tim11_Config(void);				/* Timer_A: blinky con interrupcion */
+static void tim4_Config(void);				/* Timer_B: PWM de 4 canales */
+static void tim5_EncoderConfig(void);		/* Timer_D: encoder en modo esclavo */
+static void exti0_Config(void);				/* Interrupcion externa del SW (PB0) */
+static void tim2_CaptureConfig(void);		/* Timer_C: captador de frecuencia */
+static void tim10_DebounceConfig(void);		/* Timer_E: debounce del SW */
 
-/* Drivers (cambian el hardware en ejecucion) */
-static void led_Toggle(void);
-static void pwm_SetDuty(uint8_t channel, uint16_t duty);
+/* Drivers (cambian el hardware mientras el programa corre) */
+static void led_Toggle(void);								/* Cambia el LED de estado */
+static void pwm_SetDuty(uint8_t channel, uint16_t duty);	/* Escribe el duty de un canal PWM */
 
 /* Drivers de la FSM (el COMO) */
-static Event_t fsm_GetNextEvent(void);
-static void duty_ApplySteps(void);
-static int32_t duty_Saturate(int32_t duty);
-static void mode_SelectNext(void);
-static void frequency_Compute(void);
+static Event_t fsm_GetNextEvent(void);		/* Convierte banderas y encoder en UN evento */
+static void duty_ApplySteps(void);			/* Aplica los pasos del encoder segun el modo */
+static int32_t duty_Saturate(int32_t duty);	/* Mantiene un duty entre 0 y 1000 */
+static void mode_SelectNext(void);			/* Pasa al siguiente modo */
+static void frequency_Compute(void);		/* Calcula la frecuencia a partir del periodo */
+
+
+/* MAIN: MAQUINA DE ESTADOS */
 
 int main(void)
 {
-	Event_t current_event = EV_NONE;	/* Evento que se evalua en cada pasada del ciclo */
+	Event_t current_event = EV_NONE;		/* Evento que se evalua en cada pasada del ciclo infinito */
 
-	gpio_Config();
-	tim4_Config();
-	tim5_EncoderConfig();
-	tim10_DebounceConfig();	/* Antes del EXTI: la ISR de EXTI0 lo arranca */
-	exti0_Config();
-	tim2_CaptureConfig();
-	tim11_Config();		/* Ultimo: las interrupciones empiezan con todo el hardware listo */
+	/* ---- Inicializacion del hardware (una sola vez) ---- */
+	gpio_Config();							/* 1. Pines: sin esto ningun periferico llega al exterior */
+	tim4_Config();							/* 2. PWM de 16 kHz en los 4 canales (arranca con todo apagado) */
+	tim5_EncoderConfig();					/* 3. Encoder: TIM5->CNT empieza a contar los giros */
+	tim10_DebounceConfig();					/* 4. Debounce: va ANTES del EXTI porque la ISR de EXTI0 lo arranca */
+	exti0_Config();							/* 5. Interrupcion del SW en PB0 */
+	tim2_CaptureConfig();					/* 6. Captador de frecuencia en PB10 */
+	tim11_Config();							/* 7. Blinky: de ultimo, las interrupciones empiezan con todo listo */
 
-	/* Valores iniciales del PWM */
-	pwm_SetDuty(PWM_CH_RED,   (uint16_t)duty_red);
-	pwm_SetDuty(PWM_CH_GREEN, (uint16_t)duty_green);
-	pwm_SetDuty(PWM_CH_BLUE,  (uint16_t)duty_blue);
-	pwm_SetDuty(PWM_CH_OPAMP, (uint16_t)duty_dac);
+	/* ---- Valores iniciales del PWM ---- */
+	pwm_SetDuty(PWM_CH_RED,   (uint16_t)duty_red);		/* Rojo al 25 % */
+	pwm_SetDuty(PWM_CH_GREEN, (uint16_t)duty_green);	/* Verde al 25 % */
+	pwm_SetDuty(PWM_CH_BLUE,  (uint16_t)duty_blue);		/* Azul al 25 % */
+	pwm_SetDuty(PWM_CH_OPAMP, (uint16_t)duty_dac);		/* DAC al 50 % (~1.65 V) */
 
-	/* Ciclo infinito: lee un evento, evalua el estado y reacciona.
+	/* ---- Ciclo infinito: lee un evento, evalua el estado y reacciona ----
 	 * Sin delays: cada pasada procesa a lo sumo UN evento y UNA transicion. */
-	while (1)
+	while (1)								/* Un microcontrolador nunca "termina": este ciclo corre para siempre */
 	{
-		/* Safeguard: si el estado esta fuera de rango, recuperarse por STATE_ERROR */
-		if (current_state >= NUM_STATES)
+		/* Safeguard: si el estado quedo fuera de rango (error de memoria), recuperarse */
+		if (current_state >= NUM_STATES)	/* NUM_STATES es el primer valor que NO es un estado valido */
 		{
-			current_state = STATE_ERROR;
-			state_entry_flag = 1U;
+			current_state = STATE_ERROR;	/* Ir al estado de error */
+			state_entry_flag = 1U;			/* Marcar que se acaba de entrar a un estado */
 		}
 
-		switch (current_state)
+		switch (current_state)				/* Ejecutar el codigo del estado actual */
 		{
-			case STATE_IDLE:
-				/* [ENTER] Aqui no hay nada que preparar */
-				if (state_entry_flag == 1U)
+			case STATE_IDLE:				/* Reposo: el unico estado que lee eventos */
+				if (state_entry_flag == 1U)	/* [ENTER] Primera pasada en este estado... */
 				{
-					state_entry_flag = 0U;
+					state_entry_flag = 0U;	/* ...no hay nada que preparar: solo bajar la marca */
 				}
 
-				/* [DO] Solo IDLE consume eventos */
-				current_event = fsm_GetNextEvent();
+				current_event = fsm_GetNextEvent();		/* [DO] Preguntar si paso algo */
 
-				/* Transiciones */
-				if (current_event == EV_ENCODER_CHANGED)
+				/* Transiciones: segun el evento, ir al estado que lo atiende */
+				if (current_event == EV_ENCODER_CHANGED)		/* Se giro el encoder */
 				{
-					current_state = STATE_UPDATE_DUTY;
+					current_state = STATE_UPDATE_DUTY;			/* Ir a cambiar el duty */
+					state_entry_flag = 1U;						/* Para que su [ENTER] corra una vez */
+				}
+				else if (current_event == EV_SW_PRESSED)		/* Se presiono el SW */
+				{
+					current_state = STATE_CHANGE_MODE;			/* Ir a cambiar de modo */
 					state_entry_flag = 1U;
 				}
-				else if (current_event == EV_SW_PRESSED)
+				else if (current_event == EV_BLINK_TICK)		/* Pasaron 250 ms */
 				{
-					current_state = STATE_CHANGE_MODE;
+					current_state = STATE_BLINK;				/* Ir a cambiar el LED de estado */
 					state_entry_flag = 1U;
 				}
-				else if (current_event == EV_BLINK_TICK)
+				else if (current_event == EV_CAPTURE_READY)		/* Hay un periodo nuevo medido */
 				{
-					current_state = STATE_BLINK;
-					state_entry_flag = 1U;
-				}
-				else if (current_event == EV_CAPTURE_READY)
-				{
-					current_state = STATE_MEASURE_FREQUENCY;
+					current_state = STATE_MEASURE_FREQUENCY;	/* Ir a calcular la frecuencia */
 					state_entry_flag = 1U;
 				}
 				else
 				{
-					/* EV_NONE: se queda en reposo */
+					/* EV_NONE: no paso nada, se queda en reposo */
 				}
+				break;						/* Fin de la pasada por IDLE */
+
+			case STATE_UPDATE_DUTY:			/* Atiende el giro del encoder */
+				if (state_entry_flag == 1U)	/* [ENTER] Solo una vez por evento */
+				{
+					duty_ApplySteps();		/* Sumar o restar los pasos al duty del modo actual */
+					state_entry_flag = 0U;	/* Ya se hizo la accion */
+				}
+				current_state = STATE_IDLE;	/* Transicion incondicional: tarea atendida, volver al reposo */
+				state_entry_flag = 1U;		/* Marcar la entrada a IDLE */
 				break;
 
-			case STATE_UPDATE_DUTY:
-				/* [ENTER] Cambiar el duty segun el modo, una vez por cada evento del encoder */
-				if (state_entry_flag == 1U)
+			case STATE_CHANGE_MODE:			/* Atiende el toque del SW */
+				if (state_entry_flag == 1U)	/* [ENTER] Solo una vez por toque */
 				{
-					duty_ApplySteps();
+					mode_SelectNext();		/* ROJO -> VERDE -> AZUL -> TODOS -> OTHERS -> ROJO */
 					state_entry_flag = 0U;
 				}
-				/* Transicion incondicional: tarea atendida, volver al reposo */
-				current_state = STATE_IDLE;
+				current_state = STATE_IDLE;	/* Volver al reposo */
 				state_entry_flag = 1U;
 				break;
 
-			case STATE_CHANGE_MODE:
-				/* [ENTER] Pasar al siguiente modo, una vez por cada toque del SW */
-				if (state_entry_flag == 1U)
+			case STATE_BLINK:				/* Atiende el tick de 250 ms */
+				if (state_entry_flag == 1U)	/* [ENTER] Solo una vez por tick */
 				{
-					mode_SelectNext();
+					led_Toggle();			/* Cambiar el LED de estado (PH1) */
 					state_entry_flag = 0U;
 				}
-				current_state = STATE_IDLE;
+				current_state = STATE_IDLE;	/* Volver al reposo */
 				state_entry_flag = 1U;
 				break;
 
-			case STATE_BLINK:
-				/* [ENTER] Cambiar el LED de estado */
-				if (state_entry_flag == 1U)
+			case STATE_MEASURE_FREQUENCY:	/* Atiende una captura nueva */
+				if (state_entry_flag == 1U)	/* [ENTER] Solo una vez por captura */
 				{
-					led_Toggle();
+					frequency_Compute();	/* frecuencia = 1 000 000 / periodo */
 					state_entry_flag = 0U;
 				}
-				current_state = STATE_IDLE;
+				current_state = STATE_IDLE;	/* Volver al reposo */
 				state_entry_flag = 1U;
 				break;
 
-			case STATE_MEASURE_FREQUENCY:
-				/* [ENTER] Calcular la frecuencia con el ultimo periodo medido */
-				if (state_entry_flag == 1U)
-				{
-					frequency_Compute();
-					state_entry_flag = 0U;
-				}
-				current_state = STATE_IDLE;
-				state_entry_flag = 1U;
-				break;
-
-			case STATE_ERROR:	/* Comparte codigo con default: la recuperacion es la misma */
-			default:			/* Cualquier estado desconocido se recupera hacia el reposo */
-				current_state = STATE_IDLE;
+			case STATE_ERROR:				/* Estado de error: comparte codigo con default */
+			default:						/* Cualquier estado desconocido... */
+				current_state = STATE_IDLE;	/* ...se recupera de forma segura hacia el reposo */
 				state_entry_flag = 1U;
 				break;
 		}
 	}
 }
 
-/* ==================== Inicializacion del hardware ==================== */
 
-/* Configura todos los pines del proyecto */
+/* CONFIGURACION DEL HARDWARE */
+
+/* Configuracion de los pines */
 static void gpio_Config(void)
 {
-	/* PH1: LED de estado, salida push-pull, sin pull, velocidad baja */
-	RCC->AHB1ENR |= RCC_AHB1ENR_GPIOHEN;
+	/* ---------- PH1: LED de estado (salida digital) ---------- */
+	RCC->AHB1ENR |= RCC_AHB1ENR_GPIOHEN;		/* Dar reloj al puerto H (sin reloj, el puerto ignora lo que se escriba) */
 
-	GPIOH->ODR     &= ~GPIO_ODR_OD1;			/* Arranca apagado */
-	GPIOH->MODER   &= ~GPIO_MODER_MODE1;		/* Limpiar (00) */
-	GPIOH->MODER   |=  GPIO_MODER_MODE1_0;		/* (01) salida */
-	GPIOH->OTYPER  &= ~GPIO_OTYPER_OT1;			/* Push-pull */
-	GPIOH->OSPEEDR &= ~GPIO_OSPEEDR_OSPEED1;	/* Velocidad baja */
-	GPIOH->PUPDR   &= ~GPIO_PUPDR_PUPD1;		/* Sin pull-up / pull-down */
+	GPIOH->ODR     &= ~GPIO_ODR_OD1;			/* ODR bit 1 = 0: el LED arranca apagado */
+	GPIOH->MODER   &= ~GPIO_MODER_MODE1;		/* MODER pin 1: limpiar los 2 bits (00) */
+	GPIOH->MODER   |=  GPIO_MODER_MODE1_0;		/* MODER pin 1 = 01: salida de proposito general */
+	GPIOH->OTYPER  &= ~GPIO_OTYPER_OT1;			/* OTYPER pin 1 = 0: push-pull (maneja 1 y 0) */
+	GPIOH->OSPEEDR &= ~GPIO_OSPEEDR_OSPEED1;	/* OSPEEDR pin 1 = 00: velocidad baja, suficiente para un LED */
+	GPIOH->PUPDR   &= ~GPIO_PUPDR_PUPD1;		/* PUPDR pin 1 = 00: sin pull-up ni pull-down (es salida) */
 
-	/* PWM TIM4: PB6 (CH1), PB7 (CH2), PB8 (CH3), PB9 (CH4), todos en AF2 */
-	RCC->AHB1ENR |= RCC_AHB1ENR_GPIOBEN;
+	/* ---------- PB6, PB7, PB8, PB9: PWM de TIM4 (funcion alterna AF2) ---------- */
+	RCC->AHB1ENR |= RCC_AHB1ENR_GPIOBEN;		/* Dar reloj al puerto B */
 
-	/* MODER: limpiar (00) y poner (10) funcion alterna en los 4 pines */
+	/* MODER de los 4 pines: primero limpiar (00)... */
 	GPIOB->MODER &= ~(GPIO_MODER_MODE6 | GPIO_MODER_MODE7 |
 					  GPIO_MODER_MODE8 | GPIO_MODER_MODE9);
+	/* ...y luego poner 10 = funcion alterna: el pin lo maneja un periferico, no el ODR */
 	GPIOB->MODER |=  (GPIO_MODER_MODE6_1 | GPIO_MODER_MODE7_1 |
 					  GPIO_MODER_MODE8_1 | GPIO_MODER_MODE9_1);
 
-	/* AFR[0] (AFRL, pines 0 a 7): PB6 y PB7 en (0010) AF2 */
-	GPIOB->AFR[0] &= ~(GPIO_AFRL_AFSEL6 | GPIO_AFRL_AFSEL7);
-	GPIOB->AFR[0] |=  (GPIO_AFRL_AFSEL6_1 | GPIO_AFRL_AFSEL7_1);
+	/* AFR[0] (AFRL) controla los pines 0 a 7, con 4 bits por pin */
+	GPIOB->AFR[0] &= ~(GPIO_AFRL_AFSEL6 | GPIO_AFRL_AFSEL7);		/* PB6 y PB7: limpiar (0000) */
+	GPIOB->AFR[0] |=  (GPIO_AFRL_AFSEL6_1 | GPIO_AFRL_AFSEL7_1);	/* PB6 y PB7 = 0010 = AF2 -> TIM4_CH1 y TIM4_CH2 */
 
-	/* AFR[1] (AFRH, pines 8 a 15): PB8 y PB9 en (0010) AF2 */
-	GPIOB->AFR[1] &= ~(GPIO_AFRH_AFSEL8 | GPIO_AFRH_AFSEL9);
-	GPIOB->AFR[1] |=  (GPIO_AFRH_AFSEL8_1 | GPIO_AFRH_AFSEL9_1);
+	/* AFR[1] (AFRH) controla los pines 8 a 15 */
+	GPIOB->AFR[1] &= ~(GPIO_AFRH_AFSEL8 | GPIO_AFRH_AFSEL9);		/* PB8 y PB9: limpiar (0000) */
+	GPIOB->AFR[1] |=  (GPIO_AFRH_AFSEL8_1 | GPIO_AFRH_AFSEL9_1);	/* PB8 y PB9 = 0010 = AF2 -> TIM4_CH3 y TIM4_CH4 */
 
-	/* SW del encoder: PB0 como entrada (00) con pull-up (01).
-	 * Suelto = 1 (pull-up); presionado = 0 (el SW une el pin con GND).
-	 * El reloj de GPIOB ya esta activado arriba. */
-	GPIOB->MODER &= ~GPIO_MODER_MODE0;
-	GPIOB->PUPDR &= ~GPIO_PUPDR_PUPD0;
-	GPIOB->PUPDR |=  GPIO_PUPDR_PUPD0_0;
+	/* ---------- PB0: SW del encoder (entrada con pull-up) ----------
+	 * Suelto = 1 (lo sube la pull-up); presionado = 0 (el SW une el pin con GND).
+	 * El reloj del puerto B ya esta activado arriba. */
+	GPIOB->MODER &= ~GPIO_MODER_MODE0;			/* MODER pin 0 = 00: entrada digital */
+	GPIOB->PUPDR &= ~GPIO_PUPDR_PUPD0;			/* PUPDR pin 0: limpiar (00) */
+	GPIOB->PUPDR |=  GPIO_PUPDR_PUPD0_0;		/* PUPDR pin 0 = 01: pull-up interna */
 
-	/* Captador TIM2: PB10 (CH3) en (10) funcion alterna, (0001) AF1.
-	 * Sin pull-up / pull-down: la senal externa maneja el pin. */
-	GPIOB->MODER  &= ~GPIO_MODER_MODE10;
-	GPIOB->MODER  |=  GPIO_MODER_MODE10_1;
-	GPIOB->PUPDR  &= ~GPIO_PUPDR_PUPD10;
-	GPIOB->AFR[1] &= ~GPIO_AFRH_AFSEL10;
-	GPIOB->AFR[1] |=  GPIO_AFRH_AFSEL10_0;
+	/* ---------- PB10: entrada del captador (TIM2_CH3, AF1) ---------- */
+	GPIOB->MODER  &= ~GPIO_MODER_MODE10;		/* MODER pin 10: limpiar (00) */
+	GPIOB->MODER  |=  GPIO_MODER_MODE10_1;		/* MODER pin 10 = 10: funcion alterna */
+	GPIOB->PUPDR  &= ~GPIO_PUPDR_PUPD10;		/* PUPDR pin 10 = 00: sin pull, la senal externa maneja el pin */
+	GPIOB->AFR[1] &= ~GPIO_AFRH_AFSEL10;		/* AFRH pin 10: limpiar (0000) */
+	GPIOB->AFR[1] |=  GPIO_AFRH_AFSEL10_0;		/* AFRH pin 10 = 0001 = AF1 -> TIM2_CH3 */
 
-	/* Encoder TIM5: PA0 (CH1, CLK) y PA1 (CH2, DT), ambos en AF2.
+	/* ---------- PA0 (CLK) y PA1 (DT): encoder en TIM5 (AF2) ----------
 	 * Con AF1 estos mismos pines irian a TIM2; con AF2 van a TIM5 (sin mover cables). */
-	RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN;
+	RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN;		/* Dar reloj al puerto A */
 
-	/* MODER: limpiar (00) y poner (10) funcion alterna */
-	GPIOA->MODER &= ~(GPIO_MODER_MODE0 | GPIO_MODER_MODE1);
-	GPIOA->MODER |=  (GPIO_MODER_MODE0_1 | GPIO_MODER_MODE1_1);
+	GPIOA->MODER &= ~(GPIO_MODER_MODE0 | GPIO_MODER_MODE1);			/* MODER PA0 y PA1: limpiar (00) */
+	GPIOA->MODER |=  (GPIO_MODER_MODE0_1 | GPIO_MODER_MODE1_1);		/* MODER PA0 y PA1 = 10: funcion alterna */
 
-	/* PUPDR: pull-up interna (01) por si el modulo no trae resistencias en CLK y DT */
-	GPIOA->PUPDR &= ~(GPIO_PUPDR_PUPD0 | GPIO_PUPDR_PUPD1);
-	GPIOA->PUPDR |=  (GPIO_PUPDR_PUPD0_0 | GPIO_PUPDR_PUPD1_0);
+	GPIOA->PUPDR &= ~(GPIO_PUPDR_PUPD0 | GPIO_PUPDR_PUPD1);			/* PUPDR PA0 y PA1: limpiar (00) */
+	GPIOA->PUPDR |=  (GPIO_PUPDR_PUPD0_0 | GPIO_PUPDR_PUPD1_0);		/* PUPDR PA0 y PA1 = 01: pull-up (refuerzo de las del KY-040) */
 
-	/* AFR[0] (AFRL, pines 0 a 7): PA0 y PA1 en (0010) AF2 */
-	GPIOA->AFR[0] &= ~(GPIO_AFRL_AFSEL0 | GPIO_AFRL_AFSEL1);
-	GPIOA->AFR[0] |=  (GPIO_AFRL_AFSEL0_1 | GPIO_AFRL_AFSEL1_1);
+	GPIOA->AFR[0] &= ~(GPIO_AFRL_AFSEL0 | GPIO_AFRL_AFSEL1);		/* AFRL PA0 y PA1: limpiar (0000) */
+	GPIOA->AFR[0] |=  (GPIO_AFRL_AFSEL0_1 | GPIO_AFRL_AFSEL1_1);	/* AFRL PA0 y PA1 = 0010 = AF2 -> TIM5_CH1 y TIM5_CH2 */
 }
 
-/* Configura TIM11 para generar un UpdateEvent con interrupcion cada 250 ms */
+/* Blinky: TIM11 cada 250 ms */
 static void tim11_Config(void)
 {
-	RCC->APB2ENR |= RCC_APB2ENR_TIM11EN;		/* Reloj de TIM11 (bus APB2) */
+	RCC->APB2ENR |= RCC_APB2ENR_TIM11EN;		/* Dar reloj a TIM11 (esta en el bus APB2) */
 
-	TIM11->CR1 &= ~TIM_CR1_CEN;					/* Detenido mientras se configura */
-	TIM11->PSC  = TIM11_PSC_1MS;				/* Tick de 1 ms */
-	TIM11->ARR  = BLINKY_ARR;					/* 250 ms */
-	TIM11->CNT  = 0U;
+	TIM11->CR1 &= ~TIM_CR1_CEN;					/* CEN = 0: contador detenido mientras se configura */
+	TIM11->PSC  = TIM11_PSC_1MS;				/* Prescaler: 1 tick = 1 ms */
+	TIM11->ARR  = BLINKY_ARR;					/* Auto-reload: 250 ticks = 250 ms */
+	TIM11->CNT  = 0U;							/* El contador empieza en 0 */
 
-	TIM11->EGR  = TIM_EGR_UG;					/* Cargar PSC y ARR ya */
-	TIM11->SR  &= ~TIM_SR_UIF;					/* El UG levanta UIF: bajarlo */
+	TIM11->EGR  = TIM_EGR_UG;					/* UG: fuerza un update para cargar PSC y ARR de inmediato */
+	TIM11->SR  &= ~TIM_SR_UIF;					/* El UG levanto la bandera UIF: bajarla para no tener una IRQ falsa */
 
-	TIM11->DIER |= TIM_DIER_UIE;				/* Primer interruptor: el timer pide */
-	NVIC_EnableIRQ(TIM1_TRG_COM_TIM11_IRQn);	/* Segundo interruptor: el NVIC acepta */
+	TIM11->DIER |= TIM_DIER_UIE;				/* UIE = 1: primer interruptor, el timer PIDE interrupcion en cada update */
+	NVIC_EnableIRQ(TIM1_TRG_COM_TIM11_IRQn);	/* Segundo interruptor: el NVIC ACEPTA la interrupcion de TIM11 */
 
-	TIM11->CR1 |= TIM_CR1_CEN;					/* Arrancar, siempre de ultimo */
+	TIM11->CR1 |= TIM_CR1_CEN;					/* CEN = 1: arrancar el contador, siempre de ultimo */
 }
 
-/* Configura TIM4 en PWM mode 1 en los 4 canales.
- * Los 4 canales comparten PSC y ARR (misma frecuencia); cada uno tiene su CCR (su duty).
- * El PWM lo genera el hardware: no necesita interrupcion. */
+/* PWM: TIM4, 4 canales a 16 kHz */
 static void tim4_Config(void)
 {
-	RCC->APB1ENR |= RCC_APB1ENR_TIM4EN;			/* Reloj de TIM4 (bus APB1) */
+	RCC->APB1ENR |= RCC_APB1ENR_TIM4EN;			/* Dar reloj a TIM4 (esta en el bus APB1) */
 
-	TIM4->CR1 &= ~TIM_CR1_CEN;					/* Detenido mientras se configura */
+	TIM4->CR1 &= ~TIM_CR1_CEN;					/* CEN = 0: detenido mientras se configura */
 
 	/* Base de tiempo, compartida por los 4 canales */
-	TIM4->PSC = TIM4_PSC;						/* Tick de 62.5 ns (sin division) */
-	TIM4->ARR = TIM4_ARR;						/* Periodo de 62.5 us -> 16 kHz */
-	TIM4->CNT = 0U;
+	TIM4->PSC = TIM4_PSC;						/* Prescaler 0: 1 tick = 62.5 ns */
+	TIM4->ARR = TIM4_ARR;						/* 1000 ticks = 62.5 us -> PWM de 16 kHz */
+	TIM4->CNT = 0U;								/* El contador empieza en 0 */
 
-	/* Todo apagado hasta que main() fije los valores:
-	 * - LED de anodo comun: CCR = PWM_DUTY_MAX deja el pin siempre en ALTO -> apagado
-	 * - DAC: CCR = 0 deja el pin siempre en BAJO -> 0 V */
-	TIM4->CCR1 = PWM_DUTY_MAX;
-	TIM4->CCR2 = 0U;
-	TIM4->CCR3 = PWM_DUTY_MAX;
-	TIM4->CCR4 = PWM_DUTY_MAX;
+	/* Todo apagado hasta que main() fije los valores de arranque */
+	TIM4->CCR1 = PWM_DUTY_MAX;					/* Rojo (anodo comun): CCR = 1000 -> pin siempre en ALTO -> apagado */
+	TIM4->CCR2 = 0U;							/* DAC: CCR = 0 -> pin siempre en BAJO -> 0 V */
+	TIM4->CCR3 = PWM_DUTY_MAX;					/* Azul: apagado */
+	TIM4->CCR4 = PWM_DUTY_MAX;					/* Verde: apagado */
 
-	TIM4->CR1 |= TIM_CR1_ARPE;					/* ARR con precarga */
+	TIM4->CR1 |= TIM_CR1_ARPE;					/* ARPE = 1: un ARR nuevo entra al terminar el periodo (precarga) */
 
-	/* CCMR1: CH1 y CH2 como salida (CCxS = 00), PWM mode 1 (OCxM = 110), CCR con precarga */
+	/* CCMR1 (canales 1 y 2): primero limpiar CCxS (00 = el canal es SALIDA) y OCxM... */
 	TIM4->CCMR1 &= ~(TIM_CCMR1_CC1S | TIM_CCMR1_OC1M |
 					 TIM_CCMR1_CC2S | TIM_CCMR1_OC2M);
+	/* ...luego OCxM = 110 (PWM mode 1: pin en ALTO mientras CNT < CCRx) y OCxPE = 1
+	 * (precarga del CCR: un duty nuevo entra al terminar el periodo, sin cortar pulsos) */
 	TIM4->CCMR1 |=  (TIM_CCMR1_OC1M_2 | TIM_CCMR1_OC1M_1 | TIM_CCMR1_OC1PE |
 					 TIM_CCMR1_OC2M_2 | TIM_CCMR1_OC2M_1 | TIM_CCMR1_OC2PE);
 
-	/* CCMR2: lo mismo para CH3 y CH4 */
+	/* CCMR2 (canales 3 y 4): lo mismo, limpiar... */
 	TIM4->CCMR2 &= ~(TIM_CCMR2_CC3S | TIM_CCMR2_OC3M |
 					 TIM_CCMR2_CC4S | TIM_CCMR2_OC4M);
+	/* ...y poner PWM mode 1 con precarga */
 	TIM4->CCMR2 |=  (TIM_CCMR2_OC3M_2 | TIM_CCMR2_OC3M_1 | TIM_CCMR2_OC3PE |
 					 TIM_CCMR2_OC4M_2 | TIM_CCMR2_OC4M_1 | TIM_CCMR2_OC4PE);
 
@@ -544,383 +444,350 @@ static void tim4_Config(void)
 	 * La inversion que necesita el LED de anodo comun se hace en pwm_SetDuty(). */
 	TIM4->CCER &= ~(TIM_CCER_CC1P | TIM_CCER_CC2P | TIM_CCER_CC3P | TIM_CCER_CC4P);
 
-	/* CCER: salida de los 4 canales al pin (CCxE = 1) */
+	/* CCER: CCxE = 1 conecta la senal de cada canal a su pin (sin esto no sale nada) */
 	TIM4->CCER |=  (TIM_CCER_CC1E | TIM_CCER_CC2E | TIM_CCER_CC3E | TIM_CCER_CC4E);
 
-	TIM4->EGR = TIM_EGR_UG;						/* Cargar PSC, ARR y CCRx ya */
-	TIM4->SR &= ~TIM_SR_UIF;					/* El UG levanta UIF: bajarlo */
+	TIM4->EGR = TIM_EGR_UG;						/* UG: cargar PSC, ARR y los CCRx de inmediato */
+	TIM4->SR &= ~TIM_SR_UIF;					/* Bajar la bandera UIF que dejo el UG */
 
-	TIM4->CR1 |= TIM_CR1_CEN;					/* Arrancar, siempre de ultimo */
+	TIM4->CR1 |= TIM_CR1_CEN;					/* CEN = 1: arrancar, siempre de ultimo */
 }
 
-/* Configura TIM5 en modo encoder 3 (igual que init_tim2_encoder del taller, pero en TIM5).
- * TIM5 trabaja como ESCLAVO: el CNT ya no avanza con el reloj de 16 MHz sino con
- * los flancos de CLK (TI1) y DT (TI2). El sentido de giro decide si sube o baja. */
+/* Encoder: TIM5 en modo esclavo */
 static void tim5_EncoderConfig(void)
 {
-	RCC->APB1ENR |= RCC_APB1ENR_TIM5EN;			/* Reloj de TIM5 (bus APB1) */
+	RCC->APB1ENR |= RCC_APB1ENR_TIM5EN;			/* Dar reloj a TIM5 (esta en el bus APB1) */
 
-	TIM5->CR1 &= ~TIM_CR1_CEN;					/* Detenido mientras se configura */
+	TIM5->CR1 &= ~TIM_CR1_CEN;					/* CEN = 0: detenido mientras se configura */
 
 	TIM5->PSC = 0U;								/* Sin division: cada flanco del encoder cuenta */
-	TIM5->ARR = ENCODER_ARR;					/* 32 bits: no se desborda en uso normal */
+	TIM5->ARR = ENCODER_ARR;					/* 32 bits al maximo: no se desborda en uso normal */
 
-	/* CCMR1: CC1 y CC2 como ENTRADAS mapeadas a TI1 y TI2 (CCxS = 01),
-	 * con el filtro digital maximo (ICxF = 1111) para rechazar el rebote */
+	/* CCMR1: limpiar CCxS (seleccion de entrada) e ICxF (filtro) de los canales 1 y 2... */
 	TIM5->CCMR1 &= ~(TIM_CCMR1_CC1S | TIM_CCMR1_IC1F |
 					 TIM_CCMR1_CC2S | TIM_CCMR1_IC2F);
+	/* ...CCxS = 01: CH1 y CH2 son ENTRADAS conectadas a TI1 (CLK) y TI2 (DT);
+	 * ICxF = 1111: filtro digital maximo para rechazar el ruido y el rebote */
 	TIM5->CCMR1 |=  (TIM_CCMR1_CC1S_0 | TIM_CCMR1_IC1F |
 					 TIM_CCMR1_CC2S_0 | TIM_CCMR1_IC2F);
 
-	/* CCER: polaridad sin invertir (CCxP = 0, CCxNP = 0) y los dos canales habilitados */
+	/* CCER: polaridad sin invertir en los dos canales (CCxP = 0, CCxNP = 0)... */
 	TIM5->CCER &= ~(TIM_CCER_CC1P | TIM_CCER_CC1NP |
 					TIM_CCER_CC2P | TIM_CCER_CC2NP);
-	TIM5->CCER |=  (TIM_CCER_CC1E | TIM_CCER_CC2E);
+	TIM5->CCER |=  (TIM_CCER_CC1E | TIM_CCER_CC2E);	/* ...y los dos canales habilitados */
 
-	/* SMCR: modo esclavo encoder 3 (SMS = 011), cuenta los flancos de TI1 y TI2 */
-	TIM5->SMCR &= ~TIM_SMCR_SMS;
-	TIM5->SMCR |=  (TIM_SMCR_SMS_1 | TIM_SMCR_SMS_0);
+	/* SMCR: modo ESCLAVO encoder 3 (SMS = 011): cuenta los flancos de TI1 y TI2 */
+	TIM5->SMCR &= ~TIM_SMCR_SMS;						/* Limpiar SMS (000) */
+	TIM5->SMCR |=  (TIM_SMCR_SMS_1 | TIM_SMCR_SMS_0);	/* SMS = 011 */
 
 	TIM5->CNT = 0U;								/* Posicion inicial de la perilla = 0 */
 
-	TIM5->CR1 |= TIM_CR1_CEN;					/* Arrancar, siempre de ultimo */
+	TIM5->CR1 |= TIM_CR1_CEN;					/* CEN = 1: arrancar, siempre de ultimo */
 }
 
-/* Configura la interrupcion externa de PB0 (SW del encoder) en la linea EXTI0,
- * por flanco de bajada (el momento en que se presiona el boton). */
+/* Boton SW: interrupcion EXTI0 en PB0 */
 static void exti0_Config(void)
 {
-	RCC->APB2ENR |= RCC_APB2ENR_SYSCFGEN;		/* Reloj de SYSCFG (bus APB2) */
+	RCC->APB2ENR |= RCC_APB2ENR_SYSCFGEN;		/* Dar reloj a SYSCFG (tiene el selector de puertos del EXTI) */
 
-	/* Selector de la linea 0: puerto B (0001). La linea 0 la comparten PA0, PB0, PC0...
-	 * y solo uno puede usarla. PA0 es del encoder (TIM5), no de EXTI: no hay conflicto. */
-	SYSCFG->EXTICR[0] &= ~SYSCFG_EXTICR1_EXTI0;
-	SYSCFG->EXTICR[0] |=  SYSCFG_EXTICR1_EXTI0_PB;
+	/* Selector de la linea 0: la comparten PA0, PB0, PC0... y solo uno puede usarla.
+	 * PA0 es del encoder (TIM5), no de EXTI: no hay conflicto. */
+	SYSCFG->EXTICR[0] &= ~SYSCFG_EXTICR1_EXTI0;		/* EXTICR1, linea 0: limpiar */
+	SYSCFG->EXTICR[0] |=  SYSCFG_EXTICR1_EXTI0_PB;	/* Linea 0 = 0001 = puerto B (PB0) */
 
-	EXTI->FTSR |=  EXTI_FTSR_TR0;				/* Flanco de bajada: 1 -> 0 al presionar */
-	EXTI->RTSR &= ~EXTI_RTSR_TR0;				/* Sin flanco de subida (al soltar) */
+	EXTI->FTSR |=  EXTI_FTSR_TR0;				/* Disparar con el flanco de BAJADA (1 -> 0, al presionar) */
+	EXTI->RTSR &= ~EXTI_RTSR_TR0;				/* NO disparar con el flanco de subida (al soltar) */
 
 	EXTI->PR = EXTI_PR_PR0;						/* Borrar un pendiente viejo (se borra escribiendo 1) */
 
-	EXTI->IMR |= EXTI_IMR_MR0;					/* Primer interruptor: la linea pide interrupcion */
-	NVIC_EnableIRQ(EXTI0_IRQn);					/* Segundo interruptor: el NVIC acepta */
+	EXTI->IMR |= EXTI_IMR_MR0;					/* Primer interruptor: la linea 0 PIDE interrupcion */
+	NVIC_EnableIRQ(EXTI0_IRQn);					/* Segundo interruptor: el NVIC ACEPTA la interrupcion */
 }
 
-/* Configura TIM2 como captador de frecuencia en CH3 (PB10).
- * CNT cuenta microsegundos sin parar; en cada flanco de subida de PB10 el hardware
- * copia el valor de CNT en CCR3 (captura) y levanta CC3IF, que dispara la ISR. */
+/* Captador de frecuencia: TIM2 CH3 en PB10 */
 static void tim2_CaptureConfig(void)
 {
-	RCC->APB1ENR |= RCC_APB1ENR_TIM2EN;			/* Reloj de TIM2 (bus APB1) */
+	RCC->APB1ENR |= RCC_APB1ENR_TIM2EN;			/* Dar reloj a TIM2 (esta en el bus APB1) */
 
-	TIM2->CR1 &= ~TIM_CR1_CEN;					/* Detenido mientras se configura */
+	TIM2->CR1 &= ~TIM_CR1_CEN;					/* CEN = 0: detenido mientras se configura */
 
-	TIM2->PSC = TIM2_PSC_1US;					/* Tick de 1 us */
-	TIM2->ARR = CAPTURE_ARR;					/* 0xFFFFFFFF: el maximo de 32 bits */
+	TIM2->PSC = TIM2_PSC_1US;					/* Prescaler: 1 tick = 1 us */
+	TIM2->ARR = CAPTURE_ARR;					/* ARR = 0xFFFFFFFF: el maximo de 32 bits */
 	TIM2->CNT = 0U;								/* CNT arranca en 0 */
 
-	/* CCMR2: CH3 como ENTRADA mapeada a TI3 (CC3S = 01),
-	 * captura en cada flanco (IC3PSC = 00) y filtro corto (IC3F = 0011):
-	 * la senal debe sostenerse 8 ciclos de 16 MHz (0.5 us) para contar, rechaza glitches */
+	/* CCMR2: limpiar la configuracion del canal 3... */
 	TIM2->CCMR2 &= ~(TIM_CCMR2_CC3S | TIM_CCMR2_IC3PSC | TIM_CCMR2_IC3F);
+	/* ...CC3S = 01: CH3 es ENTRADA conectada a TI3 (PB10); IC3PSC = 00: captura en cada flanco;
+	 * IC3F = 0011: filtro corto, la senal debe durar 8 ciclos de 16 MHz (0.5 us) para contar */
 	TIM2->CCMR2 |=  (TIM_CCMR2_CC3S_0 | TIM_CCMR2_IC3F_1 | TIM_CCMR2_IC3F_0);
 
-	/* CCER: flanco de subida (CC3P = 0, CC3NP = 0) y captura habilitada (CC3E = 1) */
-	TIM2->CCER &= ~(TIM_CCER_CC3P | TIM_CCER_CC3NP);
-	TIM2->CCER |=  TIM_CCER_CC3E;
+	TIM2->CCER &= ~(TIM_CCER_CC3P | TIM_CCER_CC3NP);	/* CC3P = 0 y CC3NP = 0: capturar en el flanco de SUBIDA */
+	TIM2->CCER |=  TIM_CCER_CC3E;						/* CC3E = 1: captura habilitada */
 
-	TIM2->EGR = TIM_EGR_UG;						/* Cargar PSC y ARR ya */
+	TIM2->EGR = TIM_EGR_UG;						/* UG: cargar PSC y ARR de inmediato */
 	TIM2->SR &= ~(TIM_SR_UIF | TIM_SR_CC3IF);	/* Bajar las banderas que hayan quedado */
 
 	TIM2->DIER |= TIM_DIER_CC3IE;				/* Primer interruptor: interrupcion por captura en CH3 */
 	NVIC_EnableIRQ(TIM2_IRQn);					/* Segundo interruptor: el NVIC acepta */
 
-	TIM2->CR1 |= TIM_CR1_CEN;					/* Arrancar, siempre de ultimo */
+	TIM2->CR1 |= TIM_CR1_CEN;					/* CEN = 1: arrancar, siempre de ultimo */
 }
 
-/* Configura TIM10 (Timer_E) para el debounce del SW en modo UN SOLO DISPARO (one-pulse):
- * cuando la ISR de EXTI0 lo arranca, cuenta 50 ms, genera UN UpdateEvent y se detiene solo.
- * Aqui NO se arranca: queda listo, esperando el primer toque del SW. */
+/* Debounce del SW: TIM10 one-pulse de 50 ms */
 static void tim10_DebounceConfig(void)
 {
-	RCC->APB2ENR |= RCC_APB2ENR_TIM10EN;		/* Reloj de TIM10 (bus APB2) */
+	RCC->APB2ENR |= RCC_APB2ENR_TIM10EN;		/* Dar reloj a TIM10 (esta en el bus APB2) */
 
-	TIM10->CR1 &= ~TIM_CR1_CEN;					/* Detenido */
-	TIM10->CR1 |=  TIM_CR1_OPM;					/* One-pulse: al llegar a ARR se apaga solo (CEN = 0) */
+	TIM10->CR1 &= ~TIM_CR1_CEN;					/* CEN = 0: detenido */
+	TIM10->CR1 |=  TIM_CR1_OPM;					/* OPM = 1 (one-pulse): al llegar a ARR se apaga solo */
 
-	TIM10->PSC = TIM10_PSC_1MS;					/* Tick de 1 ms */
-	TIM10->ARR = DEBOUNCE_ARR;					/* 50 ms */
-	TIM10->CNT = 0U;
+	TIM10->PSC = TIM10_PSC_1MS;					/* Prescaler: 1 tick = 1 ms */
+	TIM10->ARR = DEBOUNCE_ARR;					/* 50 ticks = 50 ms */
+	TIM10->CNT = 0U;							/* El contador empieza en 0 */
 
-	TIM10->EGR = TIM_EGR_UG;					/* Cargar PSC y ARR ya (con OPM no arranca el contador) */
-	TIM10->SR &= ~TIM_SR_UIF;					/* El UG levanta UIF: bajarlo */
+	TIM10->EGR = TIM_EGR_UG;					/* UG: cargar PSC y ARR (con OPM no arranca el contador) */
+	TIM10->SR &= ~TIM_SR_UIF;					/* Bajar la bandera UIF que dejo el UG */
 
-	TIM10->DIER |= TIM_DIER_UIE;				/* Primer interruptor: el timer pide */
+	TIM10->DIER |= TIM_DIER_UIE;				/* Primer interruptor: el timer pide interrupcion al terminar */
 	NVIC_EnableIRQ(TIM1_UP_TIM10_IRQn);			/* Segundo interruptor: el NVIC acepta */
 }
 
-/* ==================== Drivers ==================== */
 
-/* Cambia el estado del LED de estado (PH1) */
+/* DRIVERS DEL PWM Y DEL LED */
+
+/* Cambiar el LED de estado */
 static void led_Toggle(void)
 {
-	GPIOH->ODR ^= GPIO_ODR_OD1;					/* XOR: invierte solo el bit 1 */
+	GPIOH->ODR ^= GPIO_ODR_OD1;					/* XOR con 1: invierte solo el bit 1 (encendido <-> apagado) */
 }
 
-/* Cambia el duty de un canal de TIM4.
- * channel: PWM_CH_RED, PWM_CH_OPAMP, PWM_CH_BLUE o PWM_CH_GREEN (1 a 4)
- * duty:    0 (0 %) a PWM_DUTY_MAX (100 %). Con OCxPE = 1 el valor nuevo
- *          entra al terminar el periodo en curso (no corta pulsos).
- *
- * LED RGB de ANODO COMUN: el color enciende con el pin en BAJO, y en PWM mode 1 el pin
- * esta en BAJO cuando CNT >= CCRx. Por eso, para los 3 colores, se escribe el duty
- * INVERTIDO: CCRx = PWM_DUTY_MAX - duty.
- *   duty 0    -> CCR = 1000 -> pin siempre en ALTO -> color apagado
- *   duty 250  -> CCR = 750  -> pin en BAJO el 25 % -> brillo al 25 %
- *   duty 1000 -> CCR = 0    -> pin siempre en BAJO -> brillo maximo
- * El DAC (CH2) NO se invierte: el filtro necesita el duty real (CCR2 = duty). */
+/* Escribir el duty de un canal PWM (invertido para el LED RGB) */
 static void pwm_SetDuty(uint8_t channel, uint16_t duty)
 {
-	uint16_t inverted_duty = 0U;
+	uint16_t inverted_duty = 0U;				/* Duty invertido para los LED de anodo comun */
 
-	/* Saturacion: un duty mayor al maximo se deja en 100 % */
-	if (duty > PWM_DUTY_MAX)
+	if (duty > PWM_DUTY_MAX)					/* Saturacion: si piden mas de 100 %... */
 	{
-		duty = PWM_DUTY_MAX;
+		duty = PWM_DUTY_MAX;					/* ...se deja en 100 % */
 	}
 
-	/* Duty invertido para el LED de anodo comun */
-	inverted_duty = (uint16_t)(PWM_DUTY_MAX - duty);
+	inverted_duty = (uint16_t)(PWM_DUTY_MAX - duty);	/* 1000 - duty: invertir para el anodo comun */
 
-	switch (channel)
+	switch (channel)							/* Escribir en el CCR del canal pedido */
 	{
-		case PWM_CH_RED:
-			TIM4->CCR1 = inverted_duty;
+		case PWM_CH_RED:						/* Rojo (CH1) */
+			TIM4->CCR1 = inverted_duty;			/* Invertido (anodo comun) */
 			break;
 
-		case PWM_CH_OPAMP:
-			TIM4->CCR2 = duty;			/* DAC: sin invertir */
+		case PWM_CH_OPAMP:						/* DAC (CH2) */
+			TIM4->CCR2 = duty;					/* SIN invertir: el filtro necesita el duty real */
 			break;
 
-		case PWM_CH_BLUE:
-			TIM4->CCR3 = inverted_duty;
+		case PWM_CH_BLUE:						/* Azul (CH3) */
+			TIM4->CCR3 = inverted_duty;			/* Invertido (anodo comun) */
 			break;
 
-		case PWM_CH_GREEN:
-			TIM4->CCR4 = inverted_duty;
+		case PWM_CH_GREEN:						/* Verde (CH4) */
+			TIM4->CCR4 = inverted_duty;			/* Invertido (anodo comun) */
 			break;
 
-		default:
-			/* Canal invalido: no se cambia nada */
-			break;
+		default:								/* Canal invalido... */
+			break;								/* ...no se cambia nada */
 	}
 }
 
-/* ==================== Drivers de la FSM ==================== */
 
-/* Convierte las banderas de las ISR y la lectura del encoder en UN evento.
- * Prioridad: encoder > SW > blinky > captador.
- * El captador va de ultimo porque puede llegar miles de veces por segundo:
- * asi nunca tapa a los demas eventos. */
+/* FUNCIONES DE LA MAQUINA DE ESTADOS */
+
+/* Generador de eventos de la FSM */
 static Event_t fsm_GetNextEvent(void)
 {
-	Event_t event = EV_NONE;
-	int32_t counts = (int32_t)TIM5->CNT;	/* Con signo: hacia atras desde 0, 0xFFFFFFFC = -4 */
+	Event_t event = EV_NONE;					/* Si no pasa nada, se devuelve EV_NONE */
+	int32_t counts = (int32_t)TIM5->CNT;		/* Cuentas del encoder, CON SIGNO: hacia atras desde 0, 0xFFFFFFFC = -4 */
 
-	if ((counts >= COUNTS_PER_STEP) || (counts <= -COUNTS_PER_STEP))
+	if ((counts >= COUNTS_PER_STEP) || (counts <= -COUNTS_PER_STEP))	/* Al menos un paso completo (4 cuentas) hacia cualquier lado? */
 	{
-		/* Hay al menos un paso completo del encoder (4 cuentas) */
-		event = EV_ENCODER_CHANGED;
+		event = EV_ENCODER_CHANGED;				/* Se giro el encoder */
 	}
-	else if (sw_flag == 1U)
+	else if (sw_flag == 1U)						/* La ISR de TIM10 confirmo un toque del SW? */
 	{
-		/* El toque ya llega filtrado por TIM10: es un toque real */
-		sw_flag = 0U;
-		event = EV_SW_PRESSED;
+		sw_flag = 0U;							/* Bajar la bandera (ya se atendio) */
+		event = EV_SW_PRESSED;					/* Se presiono el SW */
 	}
-	else if (blinky_flag == 1U)
+	else if (blinky_flag == 1U)					/* La ISR de TIM11 aviso que pasaron 250 ms? */
 	{
-		blinky_flag = 0U;
-		event = EV_BLINK_TICK;
+		blinky_flag = 0U;						/* Bajar la bandera */
+		event = EV_BLINK_TICK;					/* Toca cambiar el LED de estado */
 	}
-	else if (capture_flag == 1U)
+	else if (capture_flag == 1U)				/* La ISR de TIM2 midio un periodo nuevo? */
 	{
-		capture_flag = 0U;
-		event = EV_CAPTURE_READY;
+		capture_flag = 0U;						/* Bajar la bandera */
+		event = EV_CAPTURE_READY;				/* Toca calcular la frecuencia */
 	}
 	else
 	{
-		/* Nada pendiente: EV_NONE */
+		/* Nada pendiente: se devuelve EV_NONE */
 	}
 
-	return event;
+	return event;								/* Entregar el evento a la FSM */
 }
 
-/* Lee los pasos del encoder y sube o baja el duty segun el modo:
- * el brillo de un color, el de los tres, o el voltaje del DAC */
+/* Aplicar los pasos del encoder segun el modo */
 static void duty_ApplySteps(void)
 {
-	int32_t steps = 0;
-	int32_t delta = 0;
-	int32_t delta_dac = 0;
+	int32_t steps = 0;							/* Pasos del encoder (+ adelante, - atras) */
+	int32_t delta = 0;							/* Cambio de duty para los LED */
+	int32_t delta_dac = 0;						/* Cambio de duty para el DAC */
 
-	steps = ((int32_t)TIM5->CNT) / COUNTS_PER_STEP;	/* Division entera: 7 cuentas = 1 paso */
-	TIM5->CNT = 0U;			/* Las cuentas ya se usaron; el residuo de un paso incompleto se descarta */
+	steps = ((int32_t)TIM5->CNT) / COUNTS_PER_STEP;	/* Cuentas / 4 = pasos (division entera: 7 cuentas = 1 paso) */
+	TIM5->CNT = 0U;								/* Las cuentas ya se usaron: el contador vuelve a 0 */
 
-	delta     = steps * LED_DUTY_STEP;	/* LED: positivo sube el brillo, negativo baja */
-	delta_dac = steps * DAC_DUTY_STEP;	/* DAC: positivo sube el voltaje, negativo baja */
+	delta     = steps * LED_DUTY_STEP;			/* LED: cada paso vale 5 % (positivo sube, negativo baja) */
+	delta_dac = steps * DAC_DUTY_STEP;			/* DAC: cada paso vale 5 % (~0.165 V) */
 
-	if ((current_mode == MODE_RED) || (current_mode == MODE_ALL))
+	if ((current_mode == MODE_RED) || (current_mode == MODE_ALL))		/* El modo controla el rojo? */
 	{
-		duty_red = duty_Saturate(duty_red + delta);
-		pwm_SetDuty(PWM_CH_RED, (uint16_t)duty_red);
+		duty_red = duty_Saturate(duty_red + delta);		/* Nuevo duty del rojo, entre 0 y 1000 */
+		pwm_SetDuty(PWM_CH_RED, (uint16_t)duty_red);	/* Escribirlo en el CH1 */
 	}
 
-	if ((current_mode == MODE_GREEN) || (current_mode == MODE_ALL))
+	if ((current_mode == MODE_GREEN) || (current_mode == MODE_ALL))		/* El modo controla el verde? */
 	{
-		duty_green = duty_Saturate(duty_green + delta);
-		pwm_SetDuty(PWM_CH_GREEN, (uint16_t)duty_green);
+		duty_green = duty_Saturate(duty_green + delta);		/* Nuevo duty del verde */
+		pwm_SetDuty(PWM_CH_GREEN, (uint16_t)duty_green);	/* Escribirlo en el CH4 */
 	}
 
-	if ((current_mode == MODE_BLUE) || (current_mode == MODE_ALL))
+	if ((current_mode == MODE_BLUE) || (current_mode == MODE_ALL))		/* El modo controla el azul? */
 	{
-		duty_blue = duty_Saturate(duty_blue + delta);
-		pwm_SetDuty(PWM_CH_BLUE, (uint16_t)duty_blue);
+		duty_blue = duty_Saturate(duty_blue + delta);		/* Nuevo duty del azul */
+		pwm_SetDuty(PWM_CH_BLUE, (uint16_t)duty_blue);		/* Escribirlo en el CH3 */
 	}
 
-	if (current_mode == MODE_OTHERS)
+	if (current_mode == MODE_OTHERS)									/* El modo controla el DAC? */
 	{
-		duty_dac = duty_Saturate(duty_dac + delta_dac);
-		pwm_SetDuty(PWM_CH_OPAMP, (uint16_t)duty_dac);
+		duty_dac = duty_Saturate(duty_dac + delta_dac);		/* Nuevo duty del DAC */
+		pwm_SetDuty(PWM_CH_OPAMP, (uint16_t)duty_dac);		/* Escribirlo en el CH2 -> cambia el voltaje */
 	}
 }
 
-/* Mantiene el duty dentro de los limites [DUTY_MIN, DUTY_MAX] (sirve para LED y DAC) */
+/* Limitar el duty entre 0 y 1000 */
 static int32_t duty_Saturate(int32_t duty)
 {
-	int32_t result = duty;
+	int32_t result = duty;						/* Por defecto, el valor queda igual */
 
-	if (result < DUTY_MIN)
+	if (result < DUTY_MIN)						/* Bajo de 0 %? */
 	{
-		result = DUTY_MIN;
+		result = DUTY_MIN;						/* Se queda en 0 % */
 	}
-	else if (result > DUTY_MAX)
+	else if (result > DUTY_MAX)					/* Paso de 100 %? */
 	{
-		result = DUTY_MAX;
+		result = DUTY_MAX;						/* Se queda en 100 % */
 	}
 	else
 	{
 		/* Dentro del rango: no se cambia */
 	}
 
-	return result;
+	return result;								/* Devolver el duty ya limitado */
 }
 
-/* Pasa al siguiente modo: ROJO -> VERDE -> AZUL -> TODOS -> OTHERS (DAC) -> ROJO */
+/* Cambiar al siguiente modo */
 static void mode_SelectNext(void)
 {
-	switch (current_mode)
+	switch (current_mode)						/* Segun el modo actual... */
 	{
-		case MODE_RED:
-			current_mode = MODE_GREEN;
+		case MODE_RED:							/* Rojo... */
+			current_mode = MODE_GREEN;			/* ...pasa a verde */
 			break;
 
-		case MODE_GREEN:
-			current_mode = MODE_BLUE;
+		case MODE_GREEN:						/* Verde... */
+			current_mode = MODE_BLUE;			/* ...pasa a azul */
 			break;
 
-		case MODE_BLUE:
-			current_mode = MODE_ALL;
+		case MODE_BLUE:							/* Azul... */
+			current_mode = MODE_ALL;			/* ...pasa a todos los colores */
 			break;
 
-		case MODE_ALL:
-			current_mode = MODE_OTHERS;
+		case MODE_ALL:							/* Todos... */
+			current_mode = MODE_OTHERS;			/* ...pasa al DAC */
 			break;
 
-		case MODE_OTHERS:
-		default:		/* Valor invalido: volver al inicio de forma segura */
-			current_mode = MODE_RED;
+		case MODE_OTHERS:						/* DAC... */
+		default:								/* (o un valor invalido)... */
+			current_mode = MODE_RED;			/* ...vuelve a rojo */
 			break;
 	}
 }
 
-/* Calcula la frecuencia a partir del ultimo periodo medido.
- * frecuencia = 1 / (periodo x 10^-6) = 1 000 000 / periodo   (periodo en us -> Hz) */
+/* Calcular la frecuencia */
 static void frequency_Compute(void)
 {
-	uint32_t period = capture_period_us;		/* Copia local: la ISR puede cambiarlo en cualquier momento */
+	uint32_t period = capture_period_us;		/* Copia local: la ISR puede cambiar el original en cualquier momento */
 
-	/* Un periodo de 0 no es valido (y dividir por 0 colgaria el micro) */
-	if (period > 0U)
+	if (period > 0U)							/* Un periodo de 0 no es valido (dividir por 0 colgaria el micro) */
 	{
-		frequency_hz = US_PER_SECOND / period;
+		frequency_hz = US_PER_SECOND / period;	/* Frecuencia en Hz */
 	}
 }
 
-/* ==================== ISR ==================== */
 
-/* ISR de TIM11 (vector compartido con eventos de TIM1, que no se usa).
- * Solo baja la bandera del hardware y avisa a main(): nada de logica aqui. */
+/* INTERRUPCIONES (ISR) */
+
+/* ISR del blinky (TIM11) */
 void TIM1_TRG_COM_TIM11_IRQHandler(void)
 {
-	if ((TIM11->SR & TIM_SR_UIF) != 0U)
+	if ((TIM11->SR & TIM_SR_UIF) != 0U)			/* La causa fue el update de TIM11? */
 	{
-		TIM11->SR &= ~TIM_SR_UIF;
-		blinky_flag = 1U;
+		TIM11->SR &= ~TIM_SR_UIF;				/* Bajar UIF (si no, la ISR se repetiria sin parar) */
+		blinky_flag = 1U;						/* Avisar a la FSM: pasaron 250 ms */
 	}
 }
 
-/* ISR de la linea EXTI0 (PB0, SW del encoder): primer flanco de bajada de un toque.
- * No avisa a main() todavia: apaga la linea (los rebotes ya no interrumpen) y
- * arranca TIM10 para revisar el pin cuando el rebote haya terminado. */
+/* ISR del boton SW (EXTI0) */
 void EXTI0_IRQHandler(void)
 {
-	if ((EXTI->PR & EXTI_PR_PR0) != 0U)
+	if ((EXTI->PR & EXTI_PR_PR0) != 0U)			/* La causa fue la linea 0? */
 	{
-		EXTI->PR = EXTI_PR_PR0;					/* Se borra escribiendo 1, con '=' y no con '|=' */
-		EXTI->IMR &= ~EXTI_IMR_MR0;				/* Linea EXTI0 apagada mientras dura el debounce */
+		EXTI->PR = EXTI_PR_PR0;					/* Borrar el pendiente: se borra escribiendo 1, con '=' y no con '|=' */
+		EXTI->IMR &= ~EXTI_IMR_MR0;				/* Apagar la linea EXTI0 mientras dura el debounce */
 
 		TIM10->CNT = 0U;						/* Empezar la espera de 50 ms desde cero */
 		TIM10->CR1 |= TIM_CR1_CEN;				/* Arrancar TIM10 (se apaga solo por OPM) */
 	}
 }
 
-/* ISR de TIM10 (Timer_E, debounce). Corre 50 ms despues del primer flanco del SW.
- * Vector compartido con el update de TIM1, que no se usa. */
+/* ISR del debounce (TIM10) */
 void TIM1_UP_TIM10_IRQHandler(void)
 {
-	if ((TIM10->SR & TIM_SR_UIF) != 0U)
+	if ((TIM10->SR & TIM_SR_UIF) != 0U)			/* Terminaron los 50 ms? */
 	{
-		TIM10->SR &= ~TIM_SR_UIF;
+		TIM10->SR &= ~TIM_SR_UIF;				/* Bajar UIF */
 
-		/* Si PB0 sigue en 0 (presionado) despues de 50 ms, el toque es real */
-		if ((GPIOB->IDR & GPIO_IDR_ID0) == 0U)
+		if ((GPIOB->IDR & GPIO_IDR_ID0) == 0U)	/* PB0 sigue en 0 (boton presionado)? */
 		{
-			sw_flag = 1U;
-		}
+			sw_flag = 1U;						/* Si: el toque es real, avisar a la FSM */
+		}										/* No: era ruido o rebote, se descarta */
 
-		/* Volver a escuchar el SW: borrar lo que dejaron los rebotes y encender la linea */
-		EXTI->PR = EXTI_PR_PR0;
-		EXTI->IMR |= EXTI_IMR_MR0;
+		EXTI->PR = EXTI_PR_PR0;					/* Borrar lo que dejaron los rebotes */
+		EXTI->IMR |= EXTI_IMR_MR0;				/* Volver a encender la linea EXTI0 para el siguiente toque */
 	}
 }
 
-/* ISR de TIM2 (captador). Corre en cada flanco de subida de PB10.
- * Solo calcula el periodo y avisa a main(): la division se hace en la FSM. */
+/* ISR del captador (TIM2) */
 void TIM2_IRQHandler(void)
 {
-	static uint32_t previous_capture = 0U;		/* Captura anterior: solo la usa esta ISR */
-	uint32_t current_capture = 0U;
+	static uint32_t previous_capture = 0U;		/* Captura anterior. 'static': conserva su valor entre llamadas */
+	uint32_t current_capture = 0U;				/* Captura actual */
 
-	if ((TIM2->SR & TIM_SR_CC3IF) != 0U)
+	if ((TIM2->SR & TIM_SR_CC3IF) != 0U)		/* La causa fue una captura en CH3? */
 	{
-		current_capture = TIM2->CCR3;			/* Valor de CNT en el flanco. Leer CCR3 baja CC3IF */
+		current_capture = TIM2->CCR3;			/* Valor de CNT en el instante del flanco. Leer CCR3 baja CC3IF */
 
-		/* Periodo = ticks de 1 us entre dos flancos de subida seguidos.
+		/* Periodo = microsegundos entre dos flancos de subida seguidos.
 		 * La resta sin signo da bien aunque CNT haya pasado de 0xFFFFFFFF a 0. */
 		capture_period_us = current_capture - previous_capture;
-		previous_capture  = current_capture;
+		previous_capture  = current_capture;	/* Guardar esta captura para la proxima resta */
 
-		capture_flag = 1U;
+		capture_flag = 1U;						/* Avisar a la FSM: hay un periodo nuevo */
 	}
 }
