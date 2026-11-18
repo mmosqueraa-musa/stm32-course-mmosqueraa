@@ -108,7 +108,7 @@ El nombre de la ISR debe ser **idéntico** al que aparece en `startup_stm32f411x
 
 ### 4.4 ¿Por qué `volatile`?
 
-Las banderas (`blinky_flag`, `sw_flag`, `capture_flag`) las cambia una ISR, por fuera del flujo normal del programa. `volatile` obliga al compilador a **leerlas de memoria cada vez**. Sin `volatile`, el compilador podría "suponer" que nunca cambian dentro del `while(1)` y borrar los `if`.
+Las banderas (`bandera_blinky`, `bandera_sw`, `bandera_captura`) las cambia una ISR, por fuera del flujo normal del programa. `volatile` obliga al compilador a **leerlas de memoria cada vez**. Sin `volatile`, el compilador podría "suponer" que nunca cambian dentro del `while(1)` y borrar los `if`.
 
 ### 4.5 El orden de configuración de un timer (siempre igual)
 
@@ -125,21 +125,21 @@ Las banderas (`blinky_flag`, `sw_flag`, `capture_flag`) las cambia una ISR, por 
 
 ## 5. Bloque por bloque
 
-### 5.1 Blinky — TIM11 (`tim11_Config`, `led_Toggle`)
+### 5.1 Blinky — TIM11 (`tim11_Configurar`, `led_Alternar`)
 
 ```
 CNT  0 → 249 │ 0 → 249 │ 0 → 249 │ ...      (1 tick = 1 ms)
              ▲         ▲         ▲
           update    update    update        cada 250 ms
              │
-   TIM1_TRG_COM_TIM11_IRQHandler: baja UIF, blinky_flag = 1
+   TIM1_TRG_COM_TIM11_IRQHandler: baja UIF, bandera_blinky = 1
              │
-   FSM: EV_BLINK_TICK → STATE_BLINK → led_Toggle()  (GPIOH->ODR ^= bit 1)
+   FSM: EV_TICK_PARPADEO → ESTADO_PARPADEO → led_Alternar()  (GPIOH->ODR ^= bit 1)
 ```
 
 El LED cambia cada 250 ms: encendido 250 ms y apagado 250 ms, es decir **2 Hz**.
 
-### 5.2 PWM — TIM4 (`tim4_Config`, `pwm_SetDuty`)
+### 5.2 PWM — TIM4 (`tim4_Configurar`, `pwm_EscribirDuty`)
 
 **PWM mode 1:** cada canal compara el CNT con su CCR.
 
@@ -159,10 +159,10 @@ pin       ┌─┐   ┌─┐
 
 **¿Por qué 16 kHz?** El filtro del DAC corta en ~435 Hz. Cuanto más lejos esté el PWM del corte, menos rizado queda. Además, a 16 kHz el ojo no ve parpadeo en el LED.
 
-**El truco del ánodo común.** El LED RGB tiene el ánodo a 3.3 V, así que **cada color enciende cuando su pin está en BAJO**. Como en PWM mode 1 el pin está en BAJO cuando `CNT >= CCR`, `pwm_SetDuty()` escribe el duty **invertido** en los colores:
+**El truco del ánodo común.** El LED RGB tiene el ánodo a 3.3 V, así que **cada color enciende cuando su pin está en BAJO**. Como en PWM mode 1 el pin está en BAJO cuando `CNT >= CCR`, `pwm_EscribirDuty()` escribe el duty **invertido** en los colores:
 
 ```c
-inverted_duty = 1000 - duty;    /* solo para rojo, verde y azul */
+duty_invertido = 1000 - duty;    /* solo para rojo, verde y azul */
 ```
 
 | duty pedido | CCR escrito | Pin en BAJO | Brillo |
@@ -171,7 +171,7 @@ inverted_duty = 1000 - duty;    /* solo para rojo, verde y azul */
 | 250 | 750 | 25 % | 25 % |
 | 1000 | 0 | 100 % | máximo |
 
-Gracias a esto, **en todo el programa "más duty = más brillo"**. Solo `pwm_SetDuty()` sabe que el LED es de ánodo común.
+Gracias a esto, **en todo el programa "más duty = más brillo"**. Solo `pwm_EscribirDuty()` sabe que el LED es de ánodo común.
 
 El **DAC (CH2) no se invierte**: el filtro necesita el duty real.
 
@@ -189,7 +189,7 @@ PB7 ──[2.2k]──┬──[22k]──┬──► MCP6004 (+)          ┌�
 - **Fórmula:** `Vout ≈ 3.3 V × duty / 1000`. Ejemplo: duty 500 da ~1.65 V.
 - **Resolución:** 3.3 mV por unidad de duty. El encoder mueve 50 unidades por clic (~0.165 V).
 
-### 5.4 Encoder — TIM5 en modo esclavo (`tim5_EncoderConfig`)
+### 5.4 Encoder — TIM5 en modo esclavo (`tim5_ConfigurarEncoder`)
 
 El KY-040 entrega dos señales cuadradas desfasadas (cuadratura). El orden en que cambian dice hacia dónde gira:
 
@@ -209,10 +209,10 @@ DT   ────────┐     ┌─────
 - **El truco del negativo:** si giras hacia atrás desde 0, el CNT pasa a `0xFFFFFFFC`. Leído como `int32_t` (con signo), eso es **-4**. Por eso se lee así:
 
 ```c
-int32_t counts = (int32_t)TIM5->CNT;
+int32_t cuentas = (int32_t)TIM5->CNT;
 ```
 
-- En `duty_ApplySteps()`: `pasos = cuentas / 4` y luego `CNT = 0`. Las cuentas ya usadas se descartan.
+- En `duty_AplicarPasos()`: `pasos = cuentas / 4` y luego `CNT = 0`. Las cuentas ya usadas se descartan.
 
 ### 5.5 SW1 con debounce — EXTI0 + TIM10
 
@@ -223,7 +223,7 @@ PB0  ───┐ ┌┐ ┌┐┌───────────────�
         └─┘└─┘└┘                      └─┘└┘
         ↑                     ↑
    1. EXTI0_IRQHandler:   2. TIM1_UP_TIM10_IRQHandler (50 ms después):
-      - borra PR0            - ¿PB0 sigue en 0?  SÍ → sw_flag = 1 (toque real)
+      - borra PR0            - ¿PB0 sigue en 0?  SÍ → bandera_sw = 1 (toque real)
       - APAGA la línea                           NO → ruido, se descarta
         EXTI0 (IMR)          - borra PR0 y vuelve a ENCENDER la línea EXTI0
       - arranca TIM10
@@ -236,7 +236,7 @@ PB0  ───┐ ┌┐ ┌┐┌───────────────�
 - **¿Por qué PB0 en la línea EXTI 0?** Cada línea EXTI acepta un solo puerto, que se elige en `SYSCFG->EXTICR`. PA0 también es línea 0, pero lo usa el encoder como timer, no como EXTI, así que no hay conflicto.
 - **`EXTI->PR = PR0` con `=` y no con `|=`:** el registro se borra escribiendo 1. Con `|=` se borrarían también los pendientes de otras líneas.
 
-### 5.6 Captador — TIM2 (`tim2_CaptureConfig`, `TIM2_IRQHandler`, `frequency_Compute`)
+### 5.6 Captador — TIM2 (`tim2_ConfigurarCaptura`, `TIM2_IRQHandler`, `frecuencia_Calcular`)
 
 ```
 CNT (µs)    ... 1000 ........ 1062 ........ 1125 ...       (cuenta sin parar)
@@ -249,7 +249,7 @@ PB10            ┌──┐          ┌──┐          ┌──┐
 
 1. **El hardware** copia el CNT en `CCR3` en el instante exacto del flanco de subida. Es una "foto" del tiempo.
 2. **La ISR** resta la captura anterior: `periodo = actual − anterior` (en µs).
-3. **La FSM** calcula: `frecuencia = 1 / (periodo × 10⁻⁶) = 1 000 000 / periodo` (en Hz) y la guarda en `frequency_hz`.
+3. **La FSM** calcula: `frecuencia = 1 / (periodo × 10⁻⁶) = 1 000 000 / periodo` (en Hz) y la guarda en `frecuencia_hz`.
 
 **¿Por qué restar dos capturas y no poner `CNT = 0` en cada flanco?** El micro tarda unos µs en entrar a la ISR. Si ahí se pusiera `CNT = 0`, ese tiempo se perdería en cada medición. `CCR3` guarda el tiempo exacto del flanco, y la resta sin signo funciona aunque el CNT dé la vuelta.
 
@@ -262,14 +262,14 @@ PB10            ┌──┐          ┌──┐          ┌──┐
 ### 6.1 La idea
 - **Las ISR no toman decisiones:** solo levantan banderas.
 - **La FSM decide QUÉ hacer:** el `switch` en `main()`.
-- **Los drivers hacen el CÓMO:** `duty_ApplySteps()`, `mode_SelectNext()`, `led_Toggle()`, `frequency_Compute()`.
+- **Los drivers hacen el CÓMO:** `duty_AplicarPasos()`, `modo_SeleccionarSiguiente()`, `led_Alternar()`, `frecuencia_Calcular()`.
 - **El `while(1)` nunca se bloquea:** no hay delays. Cada vuelta atiende como máximo un evento.
 
 ### 6.2 Diagrama
 
 ```
                          ┌────────────────────┐
-         ┌──────────────►│     STATE_IDLE     │◄─────────────┐
+         ┌──────────────►│     ESTADO_REPOSO     │◄─────────────┐
          │               │ (único que lee     │              │
          │               │  eventos)          │              │
          │               └─┬─────┬─────┬────┬─┘              │
@@ -277,16 +277,16 @@ PB10            ┌──┐          ┌──┐          ┌──┐
          │  CHANGED        │     │     │    │  READY         │
          │                 ▼     │     │    ▼                │
          │  ┌──────────────────┐ │     │ ┌───────────────────────┐
-         ├──┤ STATE_UPDATE_DUTY│ │     │ │STATE_MEASURE_FREQUENCY├┤
-         │  │ duty_ApplySteps()│ │     │ │ frequency_Compute()   │
+         ├──┤ ESTADO_ACTUALIZAR_DUTY│ │     │ │ESTADO_MEDIR_FRECUENCIA├┤
+         │  │ duty_AplicarPasos()│ │     │ │ frecuencia_Calcular()   │
          │  └──────────────────┘ │     │ └───────────────────────┘
-         │      EV_SW_PRESSED    ▼     ▼  EV_BLINK_TICK
+         │      EV_SW_PRESIONADO    ▼     ▼  EV_TICK_PARPADEO
          │      ┌──────────────────┐ ┌──────────────┐
-         ├──────┤STATE_CHANGE_MODE │ │ STATE_BLINK  ├────────────┘
-         │      │ mode_SelectNext()│ │ led_Toggle() │
+         ├──────┤ESTADO_CAMBIAR_MODO │ │ ESTADO_PARPADEO  ├────────────┘
+         │      │ modo_SeleccionarSiguiente()│ │ led_Alternar() │
          │      └──────────────────┘ └──────────────┘
          │      ┌──────────────────┐
-         └──────┤   STATE_ERROR    │ (si current_state se corrompe)
+         └──────┤   ESTADO_ERROR    │ (si estado_actual se corrompe)
                 └──────────────────┘
 ```
 
@@ -294,59 +294,59 @@ PB10            ┌──┐          ┌──┐          ┌──┐
 
 | Pieza | Nombre en el código | Qué hace |
 |---|---|---|
-| Estados | `enum State_t` | IDLE, UPDATE_DUTY, CHANGE_MODE, BLINK, MEASURE_FREQUENCY, ERROR |
-| Eventos | `enum Event_t` | NONE, ENCODER_CHANGED, SW_PRESSED, BLINK_TICK, CAPTURE_READY |
-| Memoria | `current_state`, `state_entry_flag` | En qué estado está, y si la acción del estado ya corrió |
-| Motor | `while (1)` + `switch (current_state)` | Ejecuta el código del estado actual |
-| Generador de eventos | `fsm_GetNextEvent()` | Revisa el encoder y las banderas, y devuelve **un** evento |
+| Estados | `enum Estado_t` | REPOSO, ACTUALIZAR_DUTY, CAMBIAR_MODO, PARPADEO, MEDIR_FRECUENCIA, ERROR |
+| Eventos | `enum Evento_t` | NINGUNO, GIRO_ENCODER, SW_PRESIONADO, TICK_PARPADEO, CAPTURA_LISTA |
+| Memoria | `estado_actual`, `bandera_entrada_estado` | En qué estado está, y si la acción del estado ya corrió |
+| Motor | `while (1)` + `switch (estado_actual)` | Ejecuta el código del estado actual |
+| Generador de eventos | `fsm_ObtenerSiguienteEvento()` | Revisa el encoder y las banderas, y devuelve **un** evento |
 
 ### 6.4 Prioridad de los eventos
 
-`fsm_GetNextEvent()` revisa en este orden y devuelve **el primero** que encuentra:
+`fsm_ObtenerSiguienteEvento()` revisa en este orden y devuelve **el primero** que encuentra:
 
 ```
 1. Encoder  (¿|TIM5->CNT| >= 4?)
-2. SW1      (¿sw_flag == 1?)
-3. Blinky   (¿blinky_flag == 1?)
-4. Captura  (¿capture_flag == 1?)   ← de último: llega miles de veces por segundo
+2. SW1      (¿bandera_sw == 1?)
+3. Blinky   (¿bandera_blinky == 1?)
+4. Captura  (¿bandera_captura == 1?)   ← de último: llega miles de veces por segundo
                                        y así no tapa a los demás
 ```
 
 ### 6.5 Cómo se ve un estado por dentro
 
 ```c
-case STATE_UPDATE_DUTY:
-    if (state_entry_flag == 1U)     /* [ENTER]: solo la primera vez   */
+case ESTADO_ACTUALIZAR_DUTY:
+    if (bandera_entrada_estado == 1U)     /* [ENTER]: solo la primera vez   */
     {
-        duty_ApplySteps();          /* la tarea del estado            */
-        state_entry_flag = 0U;
+        duty_AplicarPasos();          /* la tarea del estado            */
+        bandera_entrada_estado = 0U;
     }
-    current_state = STATE_IDLE;     /* vuelve a IDLE sin condición    */
-    state_entry_flag = 1U;
+    estado_actual = ESTADO_REPOSO;     /* vuelve a REPOSO sin condición    */
+    bandera_entrada_estado = 1U;
     break;
 ```
 
 ### 6.6 La segunda máquina: los modos
 
-`current_mode` es un ciclo de 5 modos que avanza con cada toque de SW1 (`mode_SelectNext()`):
+`modo_actual` es un ciclo de 5 modos que avanza con cada toque de SW1 (`modo_SeleccionarSiguiente()`):
 
 ```
-MODE_RED ──► MODE_GREEN ──► MODE_BLUE ──► MODE_ALL ──► MODE_OTHERS ──┐
+MODO_ROJO ──► MODO_VERDE ──► MODO_AZUL ──► MODO_TODOS ──► MODO_OTROS ──┐
    ▲                                                                 │
    └─────────────────────────────────────────────────────────────────┘
 ```
 
-El modo decide qué cambia `duty_ApplySteps()` al girar el encoder:
+El modo decide qué cambia `duty_AplicarPasos()` al girar el encoder:
 
 | Modo | Nombre del profe | Qué cambia al girar |
 |---|---|---|
-| `MODE_RED` | COLOR_ROJO | `duty_red` (CH1) |
-| `MODE_GREEN` | COLOR_VERDE | `duty_green` (CH4) |
-| `MODE_BLUE` | COLOR_AZUL | `duty_blue` (CH3) |
-| `MODE_ALL` | COLOR_ALL | los tres colores |
-| `MODE_OTHERS` | OTHERS | `duty_dac` (CH2) → voltaje |
+| `MODO_ROJO` | COLOR_ROJO | `duty_rojo` (CH1) |
+| `MODO_VERDE` | COLOR_VERDE | `duty_verde` (CH4) |
+| `MODO_AZUL` | COLOR_AZUL | `duty_azul` (CH3) |
+| `MODO_TODOS` | COLOR_ALL | los tres colores |
+| `MODO_OTROS` | OTHERS | `duty_dac` (CH2) → voltaje |
 
-Todos los duty pasan por `duty_Saturate()`, que los mantiene **entre 0 y 1000**.
+Todos los duty pasan por `limite_duty()`, que los mantiene **entre 0 y 1000**.
 
 ---
 
@@ -356,27 +356,27 @@ Todos los duty pasan por `duty_Saturate()`, que los mantiene **entre 0 y 1000**.
 
 ```
 1. CLK y DT cambian 4 veces       → TIM5->CNT pasa de 0 a 4 (lo hace el hardware solo)
-2. while(1) → STATE_IDLE          → fsm_GetNextEvent() ve counts = 4 ≥ 4
-                                  → devuelve EV_ENCODER_CHANGED
-3. IDLE → STATE_UPDATE_DUTY
-4. duty_ApplySteps():  steps = 4 / 4 = 1      TIM5->CNT = 0
-                       delta = 1 × 50 = 50
-                       modo AZUL → duty_blue = 250 + 50 = 300
-                       pwm_SetDuty(PWM_CH_BLUE, 300) → TIM4->CCR3 = 1000 − 300 = 700
+2. while(1) → ESTADO_REPOSO          → fsm_ObtenerSiguienteEvento() ve cuentas = 4 ≥ 4
+                                  → devuelve EV_GIRO_ENCODER
+3. REPOSO → ESTADO_ACTUALIZAR_DUTY
+4. duty_AplicarPasos():  pasos = 4 / 4 = 1      TIM5->CNT = 0
+                       cambio_duty_led = 1 × 50 = 50
+                       modo AZUL → duty_azul = 250 + 50 = 300
+                       pwm_EscribirDuty(PWM_CH_BLUE, 300) → TIM4->CCR3 = 1000 − 300 = 700
 5. Al terminar el periodo en curso → el azul pasa de 25 % a 30 % de brillo
-6. UPDATE_DUTY → STATE_IDLE
+6. ESTADO_ACTUALIZAR_DUTY → ESTADO_REPOSO
 ```
 
 ### "Presiono el SW una vez"
 
 ```
 1. PB0 cae a 0 (con rebotes)      → EXTI0_IRQHandler: apaga EXTI0 y arranca TIM10
-2. 50 ms después                  → TIM1_UP_TIM10_IRQHandler: PB0 = 0 → sw_flag = 1
+2. 50 ms después                  → TIM1_UP_TIM10_IRQHandler: PB0 = 0 → bandera_sw = 1
                                      y vuelve a encender EXTI0
-3. while(1) → STATE_IDLE          → fsm_GetNextEvent() ve sw_flag = 1, la baja
-                                  → devuelve EV_SW_PRESSED
-4. IDLE → STATE_CHANGE_MODE       → mode_SelectNext(): AZUL → TODOS
-5. CHANGE_MODE → STATE_IDLE
+3. while(1) → ESTADO_REPOSO          → fsm_ObtenerSiguienteEvento() ve bandera_sw = 1, la baja
+                                  → devuelve EV_SW_PRESIONADO
+4. REPOSO → ESTADO_CAMBIAR_MODO       → modo_SeleccionarSiguiente(): AZUL → TODOS
+5. ESTADO_CAMBIAR_MODO → ESTADO_REPOSO
 ```
 
 ---
@@ -384,15 +384,15 @@ Todos los duty pasan por `duty_Saturate()`, que los mantiene **entre 0 y 1000**.
 ## 8. El orden de `main()`
 
 ```c
-gpio_Config();            /* 1. Pines                                              */
-tim4_Config();            /* 2. PWM (arranca con todo apagado)                     */
-tim5_EncoderConfig();     /* 3. Encoder                                            */
-tim10_DebounceConfig();   /* 4. Debounce: ANTES del EXTI, porque la ISR del EXTI lo usa */
-exti0_Config();           /* 5. Interrupción del SW                                */
-tim2_CaptureConfig();     /* 6. Captador                                           */
-tim11_Config();           /* 7. Blinky: al final, cuando todo está listo           */
+gpio_Configurar();            /* 1. Pines                                              */
+tim4_Configurar();            /* 2. PWM (arranca con todo apagado)                     */
+tim5_ConfigurarEncoder();     /* 3. Encoder                                            */
+tim10_ConfigurarAntirrebote();   /* 4. Debounce: ANTES del EXTI, porque la ISR del EXTI lo usa */
+exti0_Configurar();           /* 5. Interrupción del SW                                */
+tim2_ConfigurarCaptura();     /* 6. Captador                                           */
+tim11_Configurar();           /* 7. Blinky: al final, cuando todo está listo           */
 
-pwm_SetDuty(...);         /* colores al 25 %, DAC al 50 %                          */
+pwm_EscribirDuty(...);         /* colores al 25 %, DAC al 50 %                          */
 
 while (1) { ... FSM ... }
 ```
@@ -405,15 +405,15 @@ Agrega estas variables al **Watch**:
 
 | Variable | Qué deberías ver |
 |---|---|
-| `current_mode` | Cambia con cada toque del SW: MODE_RED → MODE_GREEN → ... |
-| `duty_red`, `duty_green`, `duty_blue` | Arrancan en 250 y cambian de 50 en 50 al girar |
-| `duty_dac` | Arranca en 500; cambia solo en MODE_OTHERS |
-| `frequency_hz` | Con un cable de PB7 a PB10 (DAC en un valor intermedio): ~16 kHz |
-| `capture_period_us` | 62 o 63 en esa misma prueba |
+| `modo_actual` | Cambia con cada toque del SW: MODO_ROJO → MODO_VERDE → ... |
+| `duty_rojo`, `duty_verde`, `duty_azul` | Arrancan en 250 y cambian de 50 en 50 al girar |
+| `duty_dac` | Arranca en 500; cambia solo en MODO_OTROS |
+| `frecuencia_hz` | Con un cable de PB7 a PB10 (DAC en un valor intermedio): ~16 kHz |
+| `periodo_captura_us` | 62 o 63 en esa misma prueba |
 
 En la vista **SFR**:
 - **TIM5 → CNT**: sube o baja de 4 en 4 al girar. Vuelve a 0 cuando la FSM lo usa.
-- **TIM4 → CCR3**: muestra el valor **invertido** (700 cuando `duty_blue` vale 300). Es lo esperado.
+- **TIM4 → CCR3**: muestra el valor **invertido** (700 cuando `duty_azul` vale 300). Es lo esperado.
 
 ---
 
