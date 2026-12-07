@@ -26,6 +26,12 @@
  * Lo que si se cambia desde CoolTerm es el ancho del pulso, porque eso es lo que mueve
  * el servo: con "servo pulso 500" a "servo pulso 2500" o con "servo angulo 0" a "180".
  *
+ * POR QUE EL TIM3
+ * El servo necesita una senal PWM por un pin, asi que necesito un timer que tenga un
+ * canal en el pin escogido. En PB1 el canal PWM es TIM3_CH4 (AF2, Table 9 del
+ * datasheet). El TIM2 ya es del LED y el TIM4 del tic de la maquina de estados, asi que
+ * cada uno tiene su propio timer y no se estorban.
+ *
  * COMO HAGO LOS PULSOS CON EL TIM3 (PWM)
  * PWM quiere decir que el timer prende y apaga el pin solo, siempre al mismo ritmo, y
  * yo solo le digo cuanto tiempo de cada periodo debe estar prendido.

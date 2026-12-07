@@ -32,6 +32,13 @@
  * Hay una regla del micro: si el bus APB1 esta dividido, sus timers reciben el doble.
  * Por eso los timers TIM2 y TIM3 reciben 2 x 50 = 100 MHz.
  *
+ * POR QUE USO EL HSI Y NO EL HSE
+ * El HSE seria un cristal externo, mas exacto que el HSI. Pero la Nucleo no trae ese
+ * cristal montado (el lugar X3 esta vacio), y ademas en la protoboard del curso el pin
+ * PH1, que es una pata del HSE, esta conectado al LED de estado. El HSI ya viene dentro
+ * del micro, no necesita nada por fuera y tiene un error de alrededor del 1 %, que
+ * alcanza de sobra para la UART, los timers y el I2C.
+ *
  * DOS COSAS QUE HAY QUE HACER PARA PODER IR A 100 MHz
  *   - El regulador de voltaje interno tiene que estar en "Scale 1", el modo de mas potencia.
  *   - La memoria Flash (donde esta guardado el programa) es mas lenta que el micro a

@@ -22,6 +22,14 @@
  * En esa funcion corta cambio el LED. Asi, aunque el while(1) de main.c este ocupado
  * (por ejemplo mandando 512 datos por la UART), el LED sigue parpadeando a tiempo.
  *
+ * POR QUE EL TIM2
+ * Cada trabajo con tiempo tiene su propio timer, para que no se estorben: el TIM2 es del
+ * LED, el TIM3 del servo y el TIM4 del tic de la maquina de estados. Si el LED usara el
+ * mismo timer que otra cosa, al cambiar esa otra cosa (por ejemplo el periodo del servo)
+ * tambien cambiaria el parpadeo. El TIM2 esta libre: no uso ninguno de sus pines, solo
+ * su interrupcion. Ademas esta en el bus APB1 como los otros dos, asi que las cuentas
+ * del preescaler son las mismas (le llegan 100 MHz).
+ *
  * LAS CUENTAS DEL TIM2
  * Al TIM2 le llegan 100 MHz, o sea 100 millones de pulsos por segundo. Es demasiado
  * rapido, asi que primero lo divido con el preescaler (PSC):

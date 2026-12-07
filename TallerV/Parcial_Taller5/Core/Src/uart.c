@@ -36,6 +36,12 @@
  * Uso dos arreglos para poder seguir escribiendo texto nuevo mientras el DMA todavia
  * esta mandando el anterior, sin danar lo que va saliendo.
  *
+ * POR QUE 115200 BAUDIOS
+ * Es la velocidad estandar del puerto serial del ST-LINK y la que trae CoolTerm en su
+ * lista. A esa velocidad salen unas 11 500 letras por segundo, asi que los 512 renglones
+ * de "acel mostrar" (unos 13 KB) salen en poco mas de 1 segundo. Mas lento (9600) se
+ * demoraria unos 14 segundos.
+ *
  * PINES Y DMA (sale de la tabla de peticiones del DMA1 en el manual de referencia)
  *   PA2 = TX (sale), PA3 = RX (entra), funcion alterna AF7 (USART2).
  *   La placa ya trae estos dos pines conectados al ST-LINK (el USB).

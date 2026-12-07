@@ -58,7 +58,11 @@
 
 /* CONSTANTES DE LA FISICA
  * Los numeros que deciden como se siente el movimiento. La f al final (0.040f) le dice
- * al compilador que es un float. */
+ * al compilador que es un float.
+ * POR QUE ESTOS VALORES: no salen de ninguna formula. Los ajuste probando en la placa:
+ * con GAIN mas bajo la bolita se sentia pesada y lenta, con mas alto se pegaba de una a
+ * las paredes. FRICTION y BOUNCE hacen que frene y rebote como una bolita de verdad, y
+ * DEAD_ZONE_MG evita que se mueva sola con la placa quieta en la mesa. */
 #define DT_S           0.040f   /* s: un paso por cada refresco de la pantalla (2 tics de 20 ms) */
 #define GAIN           2.0f     /* (pixeles/s^2) por cada mg: 1 g -> 2000 pixeles/s^2 */
 #define FRICTION       0.98f    /* en cada paso la velocidad queda en el 98 % */

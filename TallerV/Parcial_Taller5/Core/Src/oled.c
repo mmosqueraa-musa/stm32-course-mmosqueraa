@@ -54,7 +54,9 @@
 #include "i2c_bus.h"          /* hi2c1 y el turno del bus */
 
 /* CONSTANTES
- * La direccion de la pantalla en el bus, los dos bytes de control y los tiempos de espera. */
+ * La direccion de la pantalla en el bus, los dos bytes de control y los tiempos de espera.
+ * La direccion 0x3C no la escojo yo: viene asi de fabrica en el modulo, porque su pin SA0
+ * esta conectado a GND (con SA0 en 1 seria 0x3D). "i2c buscar" muestra cual tiene. */
 #define OLED_ADDR        (0x3CU << 1)    /* direccion I2C del SSD1306 (0x78 escrita en 8 bits) */
 #define OLED_CTRL_CMD    0x00U           /* byte de control: lo que sigue son comandos */
 #define OLED_CTRL_DATA   0x40U           /* byte de control: lo que sigue son pixeles */

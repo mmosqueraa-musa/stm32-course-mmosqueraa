@@ -89,7 +89,15 @@
 
 /* CONSTANTES
  * El TIM4 da un "tic" cada 20 ms. Con ese tic se mide el tiempo de la FSM: el barrido del
- * servo da un paso por tic, y la pantalla se redibuja cada cierta cantidad de tics. */
+ * servo da un paso por tic, y la pantalla se redibuja cada cierta cantidad de tics.
+ *
+ * POR QUE EL TIM4 Y POR QUE 20 ms
+ * El TIM2 ya es del LED y el TIM3 del servo, asi que el tic de la FSM usa otro timer
+ * para no mezclarlos. Tres pines del TIM4 (PB7, PB8 y PB9) estan ocupados por el I2C, pero
+ * eso no importa: aqui no saco ninguna senal por un pin, solo uso su interrupcion.
+ * Escogi 20 ms porque es el mismo periodo del servo (50 Hz): el barrido no puede cambiar
+ * el pulso mas rapido de lo que el servo lo recibe, asi que avanzo un pulso por tic.
+ * Ademas 20 ms divide justo los tiempos de la pantalla: 200 ms = 10 tics y 40 ms = 2 tics. */
 #define TICK_MS          20U     /* cada cuanto avisa el TIM4, en ms. Tambien es el paso del barrido del servo */
 
 /* ESTADOS DE LA FSM

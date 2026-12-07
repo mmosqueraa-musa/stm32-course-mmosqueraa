@@ -40,6 +40,19 @@
  *   SMPLRT_DIV = 0    -> tasa = 1 kHz / (1 + 0) = 1000 muestras por segundo
  * Cada vez que tiene un dato nuevo pone un pulso en su pin INT (INT_ENABLE = DATA_RDY_EN).
  *
+ * POR QUE EL FILTRO DE 184 Hz
+ * Sin filtro (CONFIG = 0) el reloj base del sensor es de 8 kHz y no de 1 kHz. El filtro
+ * de 184 Hz es el mas abierto que deja el reloj base en 1 kHz. Ademas deja pasar sin
+ * problema las senales de 10 a 100 Hz de la prueba del parlante, y quita el ruido de
+ * frecuencias mas altas, que a 1000 muestras por segundo no se podrian medir bien
+ * (con 1 kHz solo se pueden ver senales de hasta 500 Hz).
+ *
+ * POR QUE LA ESCALA DE +-2 g
+ * Es la escala mas fina: 1 g = 16384 cuentas, asi que se notan vibraciones pequenas del
+ * parlante. La desventaja es que si algo vibra con mas de 2 g, el dato se queda pegado
+ * en 32767 o -32768 (se satura). Si eso pasa en la prueba, hay que bajar el volumen del
+ * generador.
+ *
  * LA CADENA DE CADA MUESTRA (todo por interrupciones, la CPU no espera nada)
  * Cada milisegundo pasa esto, solito, sin que el while(1) tenga que hacer nada:
  *   1. INT sube -> EXTI2 -> EXTI2_IRQHandler() -> HAL_GPIO_EXTI_Callback()
